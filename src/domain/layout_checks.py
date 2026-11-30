@@ -154,12 +154,15 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
             continue
         duplicate = a["geometry"].equals(b["geometry"])
         overlap = a["geometry"].intersection(b["geometry"])
-        fail = spans_known and not duplicate and overlap.area > .004 ** 2
+        total_layers = max((row["index"] for row in layers), default=0)
+        through = spans_known and total_layers and all(h["start_layer"] == 1 and h["end_layer"] == total_layers for h in (a,b))
+        explicit_forbid = (options.get("hole_process_rules") or {}).get("overlap_policy") == "forbid_shared_volume"
+        fail = spans_known and (through or explicit_forbid) and not duplicate and overlap.area > .004 ** 2
         emit(first, overlap.representative_point(), "Excellon 钻孔重叠" if not duplicate else "Excellon 重复孔候选",
              "gerber_drill_overlap", 0, 0, "fail" if fail else "warn_limit",
              f"实际圆孔/槽孔轮廓相交；孔索引 {a['index']}/{b['index']}；"
              + ("跨层范围相交" if spans_known else "跨层未知，只作候选")
-             + "; 重复孔/工艺重钻需要 CAM 复核", other_source=second["path"])
+              + "; 盲埋孔交叠缺文件政策只作候选；重复孔/工艺重钻需要 CAM 复核", other_source=second["path"])
 
     copper_by_index = {}
     for role, film in available.items():
@@ -206,8 +209,44 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
                           note="仅明确镀孔跨度端点；内层功能盘/非功能盘依赖焊盘栈和网络属性"))
     from src.domain.pcb_geometry import supplemental_checks
     supplemental_checks(available, hole_records, outline, capability, layers, options, limits,
-                        emit, pairs, coverage, errors, object_rule_bundle=object_rule_bundle)
+                         emit, pairs, coverage, errors, object_rule_bundle=object_rule_bundle)
+    from src.domain.hole_manufacturing import scan_hole_manufacturing
+    process_holes = [dict(hole, source=drill["path"], brd_alignment=drill.get("brd_alignment", False))
+                     for drill, hole in hole_records]
+    # Same-BRD native identities are additional evidence only when native
+    # alignment is established. Do not double count raw and matched NC holes.
+    native_data = options.get("manufacturing_holes") or {}
+    if native_data.get("holes") and (native_data.get("unit") != "mm" or native_data.get("coordinate_system") != "gerber"
+                                    or native_data.get("alignment_confirmed") is not True):
+        errors.append("BRD 孔对象与制造底片未确认毫米对齐，未合并孔工艺测量")
+    for native in native_data.get("holes", []) if (native_data.get("unit") == "mm" and native_data.get("coordinate_system") == "gerber"
+                                                 and native_data.get("alignment_confirmed") is True) else []:
+        from shapely.geometry import Polygon
+        obj = dict(native, geometry=Polygon(native["outline"]))
+        matches = [h for h in process_holes if h.get("start_layer") == obj.get("start_layer")
+            and h.get("end_layer") == obj.get("end_layer") and h["geometry"].hausdorff_distance(obj["geometry"]) <= .002
+            and h["geometry"].centroid.distance(obj["geometry"].centroid) <= .00001]
+        if len(matches) == 1:
+            match = matches[0]
+            for key in ("resin_filled","is_large","net"):
+                if match.get(key) not in (None, "") and obj.get(key) not in (None, "") and match[key] != obj[key]:
+                    raise ValueError("原生孔属性与NC逐孔属性冲突："+key)
+            match.update({k:v for k,v in obj.items() if v is not None and v != ""})
+        elif len(matches) > 1:
+            errors.append("原生孔匹配多个NC孔，保留缺口，不按最近孔猜身份")
+        else:
+            process_holes.append(obj)
+    process = scan_hole_manufacturing(process_holes, list(available.values()),
+        max((r["index"] for r in layers), default=0), options, outline, limits)
+    remaining = max(0, limits.max_findings-len(checks))
+    checks.extend(process["checks"][:remaining])
+    if len(process["checks"]) > remaining:
+        truncated = True
+        errors.append("孔工艺与制造发现总量超过预算，报告未完整")
+    coverage.extend(process["coverage"])
+    errors.extend(process["errors"])
     if truncated:
         coverage.append(dict(rule="finding_budget", status="incomplete", note="问题报告截断，不能自动放行"))
     return dict(checks=checks, errors=errors, scan_stats=stats, coverage=coverage,
-                copper_density=densities, copper_balance=balance, drill_layers=drill_layers)
+                copper_density=densities, copper_balance=balance, drill_layers=drill_layers,
+                hole_measurements=process["measurements"], hole_process_rules=process["rules"])

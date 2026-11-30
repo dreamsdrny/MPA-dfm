@@ -65,7 +65,8 @@ def build_combined_workbook(pcb, smt, board_meta=None):
         if pcb.get(field) and smt.get(field) and os.path.normcase(os.path.abspath(pcb[field])) != os.path.normcase(os.path.abspath(smt[field])):
             raise ValueError("PCB 与 SMT 结果来自不同 BRD，不能合并")
     board_meta = board_meta or {}
-    wb = build_dfm_workbook(pcb, board_meta)
+    wb = build_dfm_workbook(pcb, board_meta, pictures=False)
+    pcb_groups = wb._report_issue_groups
     old_names = {ws.title: "PCB_" + ws.title for ws in wb}
     for ws in wb:
         ws.title = old_names[ws.title]
@@ -76,7 +77,10 @@ def build_combined_workbook(pcb, smt, board_meta=None):
                         if cell.hyperlink.target == f"#'{old}'!A1":
                             cell.hyperlink.target = f"#'{new}'!A1"
                             break
-    append_smt_sheets(wb, smt, prefix="SMT_")
+    append_smt_sheets(wb, smt, prefix="SMT_", pictures=False)
+    # Preserve legacy detail-sheet links while keeping one global image owner.
+    wb.remove(wb["PCB_Issue summary"])
+    wb.remove(wb["SMT_Issue summary"])
     overview = wb.create_sheet("DFM总览", 0)
     _table(overview, ["项目", "内容"], [
         ["报告", "PCB + SMT 综合 DFM 报告"],
@@ -109,7 +113,7 @@ def build_combined_workbook(pcb, smt, board_meta=None):
     if pcb.get("report_filter_note") or smt.get("report_filter_note"):
         overview.append(["报告筛选说明", pcb.get("report_filter_note", "") + "；" + smt.get("report_filter_note", "")])
     rows = []
-    for it in pcb.get("issues", []):
+    for it in pcb_groups:
         rows.append(["PCB", it.get("code"), it.get("rule"), it.get("severity"),
                      it.get("status"), it.get("measured"), it.get("required"), it.get("unit"),
                      it.get("description"), it.get("suggestion"), it.get("note")])
@@ -128,7 +132,14 @@ def build_combined_workbook(pcb, smt, board_meta=None):
             ["范围", "编号", "项目", "优先级", "状态", "输入值", "要求", "单位",
              "说明", "改善建议", "来源/备注"], rows)
     from src.adapters.issue_pictures import add_issue_summary, pcb_entries, smt_entries
-    add_issue_summary(wb, pcb_entries(pcb) + smt_entries(smt), pcb, smt)
+    entries = pcb_entries(pcb, pcb_groups)
+    for index, entry in enumerate(entries, 1):
+        entry["detail_sheet"] = f"PCB_Issue{index}"
+    add_issue_summary(wb, entries + smt_entries(smt), pcb, smt)
+    for index, entry in enumerate(entries, 1):
+        page = wb[entry["detail_sheet"]]
+        page.cell(7,3, "代表图片见全局 Issue summary；每组只保留一张图")
+        page.cell(7,3).hyperlink = f"#'Issue summary'!D{index+1}"
     capability_rows = [[it.get(k) for k in ("category", "item", "design", "capability", "unit",
                                              "status", "message", "source", "source_detail", "note")]
                        for it in pcb.get("items", [])]
@@ -387,6 +398,14 @@ def _write_csv(path, kind, pcb, smt, board_meta):
                                                       if item.get("source_detail") else "")))
             for row in pcb.get("problem_locations", []):
                 write("问题坐标", "PCB", pcb, row)
+            for row in pcb.get("hole_measurements", []):
+                write("孔工艺实测", "PCB", pcb, dict(row, note=row.get("note", "")+"；规则来源："+row.get("rule_source", "")))
+            for row in pcb.get("bom_findings", []):
+                write("BOM核对问题", "PCB", pcb, dict(item=row.get("rule"), status=row.get("status"),
+                    source=row.get("source"), refdes=row.get("refdes"), note=row.get("reason", "")))
+            for row in (pcb.get("bom_analysis") or {}).get("rows", []):
+                write("BOM/CAD身份", "PCB", pcb, dict(item=row.get("refdes"), status=row.get("status"),
+                    note="；".join(row.get("issues", [])), source=(pcb.get("bom_analysis") or {}).get("path", "")))
             for row in pcb.get("component_coordinates", []):
                 write("器件坐标", "PCB", pcb, row)
             write("坐标说明", "PCB", pcb, dict(note=pcb.get("coordinate_note", "未提供对象级坐标来源")))
@@ -398,6 +417,12 @@ def _write_csv(path, kind, pcb, smt, board_meta):
                 write("几何覆盖与缺数据", "PCB", pcb, dict(item=row.get("rule"), layer=row.get("layer"),
                       status=row.get("status"), source=pcb.get("geometry_data_source", ""),
                       note=row.get("note", "") + "；需补充：" + row.get("required_data", "")))
+            # CSV/TXT 也要能回答“哪些能力项没判”，不再只给一个总数
+            for row in (pcb.get("capability_coverage") or {}).get("ledger") or []:
+                write("能力库覆盖", "PCB", pcb, dict(item=row.get("item"), field=row.get("path"),
+                      status=row.get("state"), measured=row.get("design"), capability=row.get("capability"),
+                      source=row.get("source"),
+                      note=("需要 " + row["need"]) if row.get("need") else "本轮检查已取得证据"))
         if kind in ("smt", "dfm"):
             write("分析结论", "SMT", smt, dict(status=smt.get("verdict", ""),
                   note=smt.get("conclusion_note", "")))

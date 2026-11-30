@@ -24,3 +24,4 @@ class PCBAnalysisRequest:
     stackup_sources: tuple = ()
     extract_native: bool = True
     native_data: dict | None = None
+    allow_partial_sources: bool = False

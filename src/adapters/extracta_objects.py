@@ -269,7 +269,23 @@ def pcb_geometry_options(payload, layer_count, aligned):
         row = dict(obj, id=f"extracta-{obj.get('refdes') or 'via'}-{obj.get('pin')}-{obj['side']}-{i}", layer=layer,
                    mask_required=None, mask_policy="")
         (vias if obj.get("object_kind") == "via" else pads).append(row)
-    return dict(pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
+    layer_names = payload.get("layers") or payload.get("updates", {}).get("layers") or payload.get("copper_layers") or []
+    names = {str(name.get("name") if isinstance(name, dict) else name).upper():i for i,name in enumerate(layer_names,1)}
+    manufacturing = []
+    for i, h in enumerate(objects.get("holes", [])):
+        diameter = h.get("drill_mm")
+        if diameter is None:
+            continue
+        start = names.get(str(h.get("start_layer", "")).upper())
+        end = names.get(str(h.get("end_layer", "")).upper())
+        if str(h.get("start_layer", "")).upper() == "TOP": start = 1
+        if str(h.get("end_layer", "")).upper() == "BOTTOM": end = layer_count
+        shape = Point(h["x_mm"], h["y_mm"]).buffer(diameter/2, quad_segs=64)
+        manufacturing.append(dict(h, id=f"BRD-hole-{i}", kind="via" if h.get("kind") == "VIA" else "pin",
+            diameter_mm=diameter, outline=list(shape.exterior.coords), start_layer=start, end_layer=end,
+            alignment_confirmed=bool(aligned), brd_alignment=bool(aligned)))
+    return dict(manufacturing_holes=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned), holes=manufacturing),
+                pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
                                   complete=objects.get("complete", {}).get("pads", False), pads=pads),
                 via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
                                   complete=False, vias=vias))

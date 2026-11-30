@@ -16,7 +16,7 @@ __all__ = ["REPORT_FORMATS", "REPORT_LABELS", "STATUS_LABELS", "VERDICT_LABELS",
 def export_report(kind, path, pcb=None, smt=None, board_meta=None):
     pcb, smt, board_meta = copy_request((pcb, smt, board_meta))
     meta = board_meta or {}
-    if pcb and pcb.get("analysis_mode") == "gerber_only":
+    if pcb and pcb.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb"):
         target = Path(path).resolve()
         for source in pcb.get("input_fingerprints", []):
             original = Path(source["path"])

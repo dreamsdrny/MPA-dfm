@@ -92,12 +92,44 @@ def reconcile_inspections(result):
     result["inspection_states"] = states
     cap = result.get("capability_coverage", {})
     if cap and not cap.get("error"):
-        resolved_rows = sum(id(row) in removed and row.get("source") == "能力库" for row in items)
-        cap["missing"] = max(0, cap.get("missing", 0) - resolved_rows)
-        cap["covered"] = cap.get("covered", 0) + resolved_rows
+        # Rebuild counts from capability-path ledger, never increment counters on
+        # repeated reconciliation or promote a partial scan to a complete check.
+        for entry in cap.get("ledger", []):
+            state = states_by_key.get(check_key(entry.get("check_key", "")))
+            if not state or entry.get("state") == "未接入":
+                continue
+            phase = state["phase"]
+            entry.update(phase=phase, inspection_verdict=state["verdict"])
+            if phase == "checked":
+                entry.update(state="已判定" if entry.get("origin") == "coverage" else "已由检查判定",
+                             verdict="fail" if state["verdict"] == "fail" else
+                             "warn_limit" if state["verdict"] == "review" else "pass")
+            else:
+                entry["state"] = {"partial": "部分检查", "available": "已取得数据"}.get(phase, "缺数据")
+                entry["verdict"] = "fail" if state["verdict"] == "fail" else "review"
+                if not entry.get("need"):
+                    entry["need"] = "补充完整检查范围与测量证据；局部检查不等于全板通过"
+        ledger = cap.get("ledger")
+        if ledger is not None:
+            cap.update(covered=sum(e["state"] == "已由检查判定" for e in ledger),
+                       judged=sum(e["state"] == "已判定" for e in ledger),
+                       missing=sum(e["state"] in ("缺数据", "部分检查", "已取得数据") for e in ledger),
+                       unmapped=sum(e["state"] == "未接入" for e in ledger),
+                       partial=sum(e["state"] == "部分检查" for e in ledger))
+        cap["judged_total"] = cap.get("covered", 0) + cap.get("judged", 0)
+        by_path = {e["path"]: e for e in ledger or []}
+        for item in result["items"] + result.get("issues", []):
+            paths = item.get("capability_paths") or [item.get("capability_path")]
+            entries = [by_path[p] for p in paths if p in by_path]
+            if entries:
+                item["coverage_state"] = next((e["state"] for e in entries if e["state"] not in
+                    ("已判定", "已由检查判定")), entries[0]["state"])
         for row in result["items"]:
             if row.get("item") == "能力项覆盖清单":
-                row["message"] = f"能力库共 {cap.get('total', 0)} 项；已有证据 {cap.get('covered', 0) + cap.get('judged', 0)} 项，未获取 {cap.get('missing', 0)} 项，未接入 {cap.get('unmapped', 0)} 项；已有证据不等于全板完成"
+                row["message"] = (f"能力库共 {cap.get('total', 0)} 项；已判定 {cap['judged_total']} 项"
+                                  f"（本轮检查 {cap.get('covered', 0)} + 自动覆盖 {cap.get('judged', 0)}），"
+                                  f"缺数据 {cap.get('missing', 0)} 项，未接入 {cap.get('unmapped', 0)} 项；"
+                                  "逐项状态见报告「能力库覆盖」页，未判定不等于通过")
     # Data availability is distinct from inspection completeness.
     coverage = result.get("coverage") or {}
     from src.domain.pcb_rules import COVERAGE_ITEMS, FLEX_COVERAGE_ITEMS

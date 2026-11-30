@@ -60,7 +60,8 @@ class ResultPanel(ttk.Frame):
         filters = ttk.Frame(tab1, style="Card.TFrame")
         filters.pack(fill=tk.X, pady=(0, 6))
         self.result_filter = tk.StringVar(value="不符合 / 待复核")
-        box = ttk.Combobox(filters, textvariable=self.result_filter, values=("不符合 / 待复核", "全部", "通过", "信息 / 缺数据"),
+        box = ttk.Combobox(filters, textvariable=self.result_filter,
+                           values=("不符合 / 待复核", "全部", "通过", "信息 / 缺数据", "未判定（缺数据 / 未接入）"),
                            state="readonly", width=18)
         box.pack(side=tk.LEFT)
         self.page_var = tk.StringVar(value="尚无结果")
@@ -82,6 +83,7 @@ class ResultPanel(ttk.Frame):
         self.tree.bind("<Double-1>", self._locate_capability)
         tab2 = ttk.Frame(self.nb, style="Card.TFrame", padding=6)
         self.nb.add(tab2, text="问题 X/Y 坐标")
+        self.location_tab = tab2
         bar = FlowBar(tab2, style="Card.TFrame")
         bar.pack(fill=tk.X, pady=(0, 6))
         self.open_point_button = ttk.Button(bar, text="Gerber 问题预览" if gerber_mode else "打开 BRD 定位", style="Primary.TButton",
@@ -114,6 +116,7 @@ class ResultPanel(ttk.Frame):
             self.location_tree.heading("y", text="Y(mm)")
         tab3 = ttk.Frame(self.nb, style="Card.TFrame", padding=6)
         self.nb.add(tab3, text="BRD 器件 X/Y")
+        self.component_tab = tab3
         bar = FlowBar(tab3, style="Card.TFrame")
         bar.pack(fill=tk.X, pady=(0, 6))
         bar.add(ttk.Label(bar,text="位号筛选：",style="Card.TLabel"))
@@ -147,6 +150,55 @@ class ResultPanel(ttk.Frame):
             ("note", "范围 / 未完成原因", 380, 180, "w")))
         if gerber_mode:
             self.nb.hide(tab3)
+        hole_tab = ttk.Frame(self.nb, style="Card.TFrame", padding=6)
+        self.hole_tab = hole_tab
+        self.nb.add(hole_tab, text="孔工艺提取 / 内层铜距")
+        self.hole_var = tk.StringVar(value="未提取：孔中心距、补偿后孔边距、via孔壁到内层铜、盲埋孔跨度分别显示；缺规则不判通过")
+        ttk.Label(hole_tab, textvariable=self.hole_var, style="CardHint.TLabel", wraplength=800).pack(fill=tk.X, pady=6)
+        self._hole_measurements = []
+        self._hole_page = 0
+        bar = ttk.Frame(hole_tab, style="Card.TFrame");bar.pack(fill=tk.X)
+        ttk.Button(bar, text="下一页", command=lambda:self._hole_turn(1)).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="上一页", command=lambda:self._hole_turn(-1)).pack(side=tk.RIGHT, padx=6)
+        self.hole_tree = make_tree(hole_tab, (
+            ("status", "状态", 80, 60, "w"), ("item", "检查 / 量测口径", 225, 100, "w"),
+            ("object_id", "孔ID", 130, 90, "w"), ("other_object_id", "另一孔ID", 130, 90, "w"),
+            ("layer", "内层/跨度", 100, 70, "w"), ("measured", "实测 mm", 90, 70, "w"),
+            ("capability", "要求 mm", 90, 70, "w"), ("note", "原始判定依据 / 补偿 / 来源", 520, 160, "w")), height=12, compact_detail=True)
+        self.hole_tree.bind("<Double-1>", self._open_hole)
+
+    def show_hole_measurements(self, rows):
+        self._hole_measurements = list(rows)
+        self._hole_page = 0
+        self._render_holes()
+
+    def _hole_turn(self, delta):
+        total = max(1,(len(self._hole_measurements)+99)//100)
+        self._hole_page = min(max(0,self._hole_page+delta),total-1)
+        self._render_holes()
+
+    def _render_holes(self):
+        self.hole_tree.delete(*self.hole_tree.get_children())
+        markers = {"pass":"符合此项", "fail":"不符合", "review":"未判定 / 待复核", "warn_limit":"临界 / 复核", "not_applicable":"同网连接铜 / 不适用"}
+        for i,row in enumerate(self._hole_measurements[self._hole_page*100:(self._hole_page+1)*100],self._hole_page*100):
+            values = [markers.get(row.get("status"),row.get("status"))]
+            values += [row.get(k) if row.get(k) is not None else "未取得" for k in
+                       ("item","object_id","other_object_id","layer","measured","capability")]
+            for index in (-2, -1):
+                if isinstance(values[index], (int,float)):
+                    values[index] = f"{values[index]:.6f}".rstrip("0").rstrip(".") or "0"
+            values.append(row.get("note", "")+"；规则来源："+row.get("rule_source", ""))
+            self.hole_tree.insert("",tk.END,iid=str(i),values=values,tags=(row.get("status", "review"),))
+        for status,color in (("fail",COLORS["danger"]),("pass",COLORS["success"]),("review",COLORS["warn"]),("warn_limit",COLORS["warn"])):
+            self.hole_tree.tag_configure(status,foreground=color)
+        self.hole_var.set(f"孔工艺量测 {len(self._hole_measurements)} 条 · 第 {self._hole_page+1} 页（每页100）· 15mil为中心距，非孔边距；未知不放行")
+
+    def _open_hole(self, _event=None):
+        chosen = self.hole_tree.selection()
+        if chosen and self._on_open_point:
+            row = self._hole_measurements[int(chosen[0])]
+            if row.get("x_mm") is not None:
+                self._on_open_point(row)
 
     def set_input_mode(self, gerber_mode):
         if self.gerber_mode == gerber_mode:
@@ -159,15 +211,15 @@ class ResultPanel(ttk.Frame):
         self.location_hint.configure(text="Gerber 原点毫米坐标；双击打开问题预览。" if gerber_mode else
                                      "BRD 定位仅使用已验证对齐的坐标；未对齐时查看 Gerber 预览。")
         if gerber_mode:
-            self.nb.hide(2)
+            self.nb.hide(self.component_tab)
         else:
-            self.nb.add(self.nb.tabs()[2])
+            self.nb.add(self.component_tab)
 
     def show_components(self, coordinates, note=""):
         self._components = list(coordinates)
         self._component_note = note
         self._render_components()
-        self.nb.tab(2, text=f"BRD 器件 X/Y ({len(self._components)})")
+        self.nb.tab(self.component_tab, text=f"BRD 器件 X/Y ({len(self._components)})")
 
     def _render_components(self):
         if self._component_render_id is not None:
@@ -274,7 +326,7 @@ class ResultPanel(ttk.Frame):
         if matches:
             self._location_page = int(matches[0]) // self.page_size
             self._render_location_page()
-            self.nb.select(1)
+            self.nb.select(self.location_tab)
             self.location_tree.selection_set(matches[0])
             self.location_tree.see(matches[0])
             point = self.selected_point()
@@ -315,6 +367,7 @@ class ResultPanel(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         self.location_tree.delete(*self.location_tree.get_children())
         self.geometry_tree.delete(*self.geometry_tree.get_children())
+        self.show_hole_measurements([])
         for tree in (self.tree, self.location_tree, self.geometry_tree):
             tree._clear_detail()
         self.geometry_var.set("尚未执行实际几何检查")
@@ -332,6 +385,7 @@ class ResultPanel(ttk.Frame):
         """制程能力比对表: 逐项结果 + 覆盖缺口。"""
         self.clear(clear_components=False)
         self.show_components(result.get("component_coordinates", []))
+        self.show_hole_measurements(result.get("hole_measurements", []))
         generation = self._generation
         geometry_rows = result.get("geometry_coverage", [])
         details = list(result.get("verdict_reasons") or []) + list(result.get("gerber_errors") or [])
@@ -346,6 +400,12 @@ class ResultPanel(ttk.Frame):
         rows = []
 
         icon = {"pass": "PASS", "warn_limit": "WARN", "fail": "FAIL", "info": "INFO"}
+        # 能力库未判别的项必须直接标成“缺数据/未接入”，不再显示成普通 INFO。
+        def marker(item):
+            state = item.get("coverage_state")
+            if item.get("status") == "info" and state in ("缺数据", "未接入", "部分检查", "已取得数据"):
+                return state
+            return icon[item["status"]]
         if result.get("inspection_states"):
             geometry_rows = [dict(rule=row["check_key"], layer=" / ".join(scope.get("scope", "") for scope in row.get("scopes", [])),
                                  status=row["phase_label"] + " / " + row["verdict_label"], required_data="见逐项证据；部分不升级为全板通过",
@@ -356,7 +416,7 @@ class ResultPanel(ttk.Frame):
                 msg += f"  [{it['note']}]"
             if it.get("source_detail"):
                 msg += f"  (证据出处: {it['source_detail']})"
-            rows.append(((icon[it["status"]], it.get("source", "手工"),
+            rows.append(((marker(it), it.get("source", "手工"),
                           it["category"], msg), it["status"]))
             from src.ui import i18n
             if i18n.LANGUAGE == "en":
@@ -364,9 +424,17 @@ class ResultPanel(ttk.Frame):
                            "fail":"Outside capability", "info":"Information / missing data"}[it["status"]]
                 msg = f"{it.get('field') or translate(it.get('item',''))}: {it.get('design')} {it.get('unit','')} / " \
                       f"capability {it.get('capability')} {it.get('unit','')}; {english}. " + translate(it.get("note", ""))
-                rows[-1] = ((icon[it["status"]], translate(it.get("source", "手工")), translate(it["category"]), msg), it["status"])
+                rows[-1] = ((marker(it), translate(it.get("source", "手工")), translate(it["category"]), msg), it["status"])
 
         coverage = result.get("coverage") or {}
+        capability = result.get("capability_coverage") or {}
+        if capability.get("total"):
+            rows.append(((
+                "未判定", "能力库", "能力库覆盖",
+                f"共 {capability['total']} 项：已判定 {capability.get('covered', 0) + capability.get('judged', 0)} 项"
+                f"（引擎 {capability.get('covered', 0)} + 自动覆盖 {capability.get('judged', 0)}）· "
+                f"缺数据 {capability.get('missing', 0)} 项 · 未接入 {capability.get('unmapped', 0)} 项；"
+                "未判定不等于通过，逐项可用上方筛选或报告「能力库覆盖」页核对"), "info"))
         if coverage.get("missing_items"):
             rows.append(((
                 "INFO", "—", "覆盖率",
@@ -424,8 +492,17 @@ class ResultPanel(ttk.Frame):
         batch()
 
     def _filtered_rows(self):
-        allowed = {"不符合 / 待复核": {"fail", "warn_limit"}, "通过": {"pass"}, "信息 / 缺数据": {"info"}}.get(self.result_filter.get())
-        return [(index, values, tag) for index, (values, tag) in enumerate(self._rows) if allowed is None or tag in allowed]
+        allowed = {"不符合 / 待复核": {"fail", "warn_limit"}, "通过": {"pass"},
+                   "信息 / 缺数据": {"info"}}.get(self.result_filter.get())
+        unjudged = self.result_filter.get() == "未判定（缺数据 / 未接入）"
+        rows = []
+        for index, (values, tag) in enumerate(self._rows):
+            if unjudged:
+                if values[0] in ("缺数据", "未接入", "部分检查", "已取得数据"):
+                    rows.append((index, values, tag))
+            elif allowed is None or tag in allowed:
+                rows.append((index, values, tag))
+        return rows
 
     def _show_verdict_details(self):
         dialog = tk.Toplevel(self)

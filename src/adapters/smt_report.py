@@ -5,7 +5,7 @@ from pathlib import Path
 from src.domain.smt_rules import STATUSES
 
 
-def append_smt_sheets(wb, result, prefix=""):
+def append_smt_sheets(wb, result, prefix="", *, pictures=True):
     if result.get("source_workbook"):
         raw = wb.create_sheet(prefix + "采集表原文")
         raw.append(["工作表", "单元格", "原始内容", "类型", "公式缓存", "批注", "链接"])
@@ -131,7 +131,7 @@ def append_smt_sheets(wb, result, prefix=""):
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
     from src.adapters.issue_pictures import add_issue_summary, smt_entries
-    add_issue_summary(wb, smt_entries(result), smt=result, name=prefix + "Issue summary")
+    add_issue_summary(wb, smt_entries(result), smt=result, name=prefix + "Issue summary", pictures=pictures)
     return overview, ws
 
 

@@ -92,7 +92,7 @@ def run_gerber_analysis(request):
         for film in geometry["films"]:
             film["path"] = source_label(film["path"])
             film["brd_alignment"] = False
-        for rows in (geometry["checks"], geometry["parsed_layers"], geometry["copper_layer_checks"], geometry["mask_bridge_checks"]):
+        for rows in (geometry["checks"], geometry["parsed_layers"], geometry["copper_layer_checks"], geometry["mask_bridge_checks"], geometry.get("hole_measurements", [])):
             for row in rows:
                 for key in ("source", "path"):
                     if row.get(key):

@@ -36,11 +36,18 @@ def summarize(service, result, fingerprints=()):
         failed = (any(row.get("status") == "fail" for row in rows)
                   or result.get("verdict_code") == "fail" or bool(result.get("error_count"))
                   or bool((result.get("counts") or {}).get("fail")))
+        findings = [row for key in ("object_findings", "bom_findings", "assembly_findings", "supplement_findings")
+                    for row in result.get(key, [])]
+        failed = failed or any(row.get("status") == "fail" for row in findings)
+        failed = failed or any(row.get("verdict") == "fail" for row in result.get("assembly_coverage", []))
         if service == "pcb":
             review = result.get("verdict_code") == "review"
             complete = bool(result.get("releasable") and result.get("geometry_complete"))
         else:
             review = bool(result.get("manual_review_count") or result.get("object_errors")
+                          or result.get("assembly_errors") or findings
+                          or any(row.get("verdict") == "review" or row.get("phase") in ("partial", "unavailable")
+                                 for row in result.get("assembly_coverage", []))
                           or (result.get("counts") or {}).get("review"))
             complete = bool(total and evaluated == total and not review and result.get("coverage", 0) == 1
                             and result.get("geometry_complete") is True)

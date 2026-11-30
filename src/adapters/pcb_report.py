@@ -86,7 +86,7 @@ def _write_kv(ws, start_row, col, pairs, key_font=None, border=None):
     return r
 
 
-def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
+def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pictures=True):
     """Build the PCB workbook in memory, reusable by the combined DFM report."""
     analysis = _clean_value(analysis or {})
     board_meta = _clean_value(board_meta or {})
@@ -188,6 +188,23 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
     source_sheet.column_dimensions["A"].width = 35
     source_sheet.column_dimensions["B"].width = 110
     capability_sheet = wb.create_sheet("逐项能力")
+    if analysis.get("hole_measurements"):
+        sheet = wb.create_sheet("孔工艺实测")
+        keys = ("status","item","object_id","other_object_id","layer","x_mm","y_mm","measured","capability",
+                "center_distance_mm","nominal_wall_gap_mm","diameter_compensation_mm","compensated_wall_gap_mm","rule_source","source","note")
+        sheet.append(["状态","检查口径","孔ID","另一孔ID","层/跨度","X mm","Y mm","实测 mm","要求 mm",
+                      "中心距 mm","原孔边距 mm","大孔直径补偿 mm","补偿后孔边距 mm","规则来源","几何来源","判定依据"])
+        for row in analysis["hole_measurements"]:
+            sheet.append([row.get(key) for key in keys])
+        sheet.freeze_panes="A2"
+        sheet.auto_filter.ref=sheet.dimensions
+        sheet._report_header_row=1
+        sheet._preserve_records=True
+        for col in sheet.columns:
+            sheet.column_dimensions[col[0].column_letter].width=26
+        for row in sheet:
+            for cell in row:
+                if isinstance(cell.value,str):cell.data_type="s"
     capability_keys = ("category", "item", "design", "capability", "unit", "status", "message",
                        "source", "source_detail", "note")
     capability_sheet.append(["类别", "检查项", "输入值", "能力值", "单位", "状态", "依据", "来源", "证据出处", "备注"])
@@ -313,8 +330,10 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
         ("判定结论", analysis.get("verdict", "-")),
         ("判定依据", "；".join(analysis.get("verdict_reasons") or []) or "无不符合项/缺数据"),
         ("可否放行", "可以" if analysis.get("releasable") else "不可以（见判定依据）"),
-        ("数据来源", "Gerber 几何 + 已确认铜厚/叠构" if analysis.get("analysis_mode") == "gerber_only" else "BRD 提取" if analysis.get("data_origin") == "BRD" else "手工输入"),
-        ("Gerber输入" if analysis.get("analysis_mode") == "gerber_only" else "BRD文件", analysis.get("input_gerber", analysis.get("input_brd", ""))),
+        ("数据来源", analysis.get("geometry_input_source") or analysis.get("data_origin") or "已确认输入"),
+        ("BRD文件", analysis.get("input_brd", "")),
+        ("Gerber输入", analysis.get("input_gerber") or analysis.get("gerber_folder", "")),
+        ("ODB++输入", analysis.get("input_odb") or (analysis.get("odb_object_result") or {}).get("input", {}).get("path", "")),
         ("Gerber资料" if analysis.get("analysis_mode") == "gerber_only" else "Gerber目录", analysis.get("gerber_folder", "")),
         ("几何输入来源", analysis.get("geometry_input_source", "")),
         ("几何补充资料", analysis.get("geometry_data_source", "")),
@@ -355,9 +374,14 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
         ws2.column_dimensions[get_column_letter(i)].width = w
 
     from src.adapters.issue_pictures import IssuePictureContext, embed_picture, pcb_entries
+    from src.domain.pcb_issues import group_issues, issue_locations
+    grouped = group_issues(issues, analysis.get("problem_locations", []))
+    wb._report_issue_groups = grouped
+    ws2.cell(2,1, f"分组问题 {len(grouped)} 类 · 原始问题记录 {len(issues)} 条；原始判定与严重度计数不变，坐标成员不跨阈值合并")
+    issue_pages = grouped
     picture_context = IssuePictureContext(pcb=analysis)
-    picture_entries = pcb_entries(analysis)
-    for idx, it in enumerate(issues, 1):
+    picture_entries = pcb_entries(analysis, grouped)
+    for idx, it in enumerate(issue_pages, 1):
         r = start + idx
         detail_sheet = f"Issue{idx}"
         ws2.cell(row=r, column=1, value=idx)
@@ -366,12 +390,12 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
         code_cell.font = Font(color="0563C1", underline="single")
         ws2.cell(row=r, column=3, value=it.get("description", ""))
         ws2.cell(row=r, column=4, value=it.get("suggestion", ""))
-        ws2.cell(row=r, column=5, value=it.get("count", 1))
+        ws2.cell(row=r, column=5, value=it.get("coordinate_count") or it.get("count", 1))
         sev_cell = ws2.cell(row=r, column=6, value=it.get("severity", ""))
         sev_cell.fill = PatternFill(start_color=SEVERITY_COLOR.get(it.get("severity"), "FFFFFF"),
                                     end_color=SEVERITY_COLOR.get(it.get("severity"), "FFFFFF"),
                                     fill_type="solid")
-        ws2.cell(row=r, column=7, value=it.get("status", ""))
+        ws2.cell(row=r, column=7, value=it.get("display_status") or it.get("status", ""))
         ws2.cell(row=r, column=8, value=it.get("layer", ""))
         ws2.cell(row=r, column=9, value=_fmt(it.get("x")))
         ws2.cell(row=r, column=10, value=_fmt(it.get("y")))
@@ -381,7 +405,8 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
             cell.border = border
             cell.alignment = wrap
         sev_cell.alignment = center
-        embed_picture(ws2, r, 12, picture_entries[idx-1], picture_context, 13)
+        if pictures:
+            embed_picture(ws2, r, 12, picture_entries[idx-1], picture_context, 13)
 
     # ==================== Info ====================
     ws3 = wb.create_sheet("Info")
@@ -424,38 +449,63 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
     detail_cols = ["序号", "规则名称", "涉及层", "从…开始", "到…结束",
                    "测量值mm", "规则值mm", "X位置mm", "Y位置mm",
                    "严重度", "状态", "首次版本", "客户/研发反馈"]
-    for idx, it in enumerate(issues, 1):
+    coordinate_cols = ["序号", "层", "位号", "引脚", "另一位号", "另一引脚", "网络",
+                       "X(mm)", "Y(mm)", "实测", "要求", "单位", "坐标来源"]
+    locations = analysis.get("problem_locations", [])
+    for idx, it in enumerate(issue_pages, 1):
         wsd = wb.create_sheet(f"Issue{idx}")
         wsd.cell(row=1, column=1, value=f"DFM 报告 - 问题 {idx}").font = title_font
         wsd.column_dimensions["B"].width = 26
-        for i in range(3, len(detail_cols) + 1):
+        for i in range(3, max(len(detail_cols), len(coordinate_cols)) + 1):
             wsd.column_dimensions[get_column_letter(i)].width = 14
         wsd.cell(row=3, column=2, value="问题描述:").font = Font(bold=True)
         wsd.cell(row=3, column=3, value=it.get("description", ""))
         wsd.cell(row=4, column=2, value="专家建议:").font = Font(bold=True)
         wsd.cell(row=4, column=3, value=it.get("suggestion", ""))
-        for c, h in enumerate(detail_cols, 1):
-            wsd.cell(row=6, column=c, value=h)
-        style_header(wsd, 6, len(detail_cols))
-        row = 7
-        wsd.cell(row=row, column=1, value=1)
-        wsd.cell(row=row, column=2, value=f"{it.get('rule','')} [{it.get('code','')}]")
-        wsd.cell(row=row, column=3, value=it.get("layer", ""))
-        wsd.cell(row=row, column=4, value=it.get("from", ""))
-        wsd.cell(row=row, column=5, value=it.get("to", ""))
-        wsd.cell(row=row, column=6, value=_fmt(it.get("measured")))
-        wsd.cell(row=row, column=7, value=_fmt(it.get("required")))
-        wsd.cell(row=row, column=8, value=_fmt(it.get("x")))
-        wsd.cell(row=row, column=9, value=_fmt(it.get("y")))
-        sev_cell = wsd.cell(row=row, column=10, value=it.get("severity", ""))
-        sev_cell.fill = PatternFill(start_color=SEVERITY_COLOR.get(it.get("severity"), "FFFFFF"),
-                                    end_color=SEVERITY_COLOR.get(it.get("severity"), "FFFFFF"),
-                                    fill_type="solid")
-        wsd.cell(row=row, column=11, value=it.get("status", ""))
-        wsd.cell(row=row, column=12, value=board_meta.get("version", ""))
-        wsd.cell(row=row, column=13, value=it.get("note", ""))
-        for c in range(1, len(detail_cols) + 1):
-            wsd.cell(row=row, column=c).border = border
+        wsd.cell(row=5, column=2, value="判定状态:").font = Font(bold=True)
+        wsd.cell(row=5, column=3, value=it.get("display_status") or it.get("status", ""))
+        wsd.cell(row=6, column=2, value="涉及层 / 数量:").font = Font(bold=True)
+        wsd.cell(row=6, column=3, value=f"{it.get('layer','') or '未标注层'} · "
+                                        f"{it.get('coordinate_count',0)} 个坐标 · {it.get('duplicates',1)} 条原始问题记录"
+                                        + (f" · 已合并 {it['duplicates']} 条同类问题" if it.get("duplicates", 1) > 1 else ""))
+        # 同一问题点只在汇总页保留一张代表图；链接页列全部坐标与位号，不再重复贴图。
+        if it.get("coordinate_count"):
+            wsd.cell(row=7, column=2, value="代表图片:").font = Font(bold=True)
+            wsd.cell(row=7, column=3,
+                     value=f"见「Issue summary」对应问题链接（共 {it['coordinate_count']} 个坐标，只截一张）")
+            wsd.cell(row=7,column=3).hyperlink=f"#'Issue summary'!L{idx+4}"
+            wsd._representative_group_id = it["group_id"]
+        else:
+            wsd.cell(row=7, column=2, value="代表图片:").font = Font(bold=True)
+            wsd.cell(row=7, column=3, value="未生成图片：该项为缺数据/未接入提示，没有可截取的实测图形")
+        for c, h in enumerate(coordinate_cols, 1):
+            wsd.cell(row=8, column=c, value=h)
+        style_header(wsd, 8, len(coordinate_cols))
+        matches = issue_locations(it, locations)
+        if not matches:
+            wsd.cell(row=9, column=1, value="—")
+            wsd.cell(row=9, column=2, value="无逐项坐标：该项为参数/资料状态提示，不是实测违规点")
+            wsd.cell(row=9, column=8, value=it.get("description", ""))
+        row = 9
+        for number, point in enumerate(matches, 1):
+            values = [number, point.get("layer", ""), point.get("refdes", ""), point.get("pin", ""),
+                      point.get("other_refdes", ""), point.get("other_pin", ""), point.get("net", ""),
+                      _fmt(point.get("x_mm")), _fmt(point.get("y_mm")), _fmt(point.get("measured")),
+                      _fmt(point["required"] if "required" in point else point.get("capability")), point.get("unit", "mm"),
+                      point.get("source", "")]
+            for c, value in enumerate(values, 1):
+                cell = wsd.cell(row=row, column=c, value=value)
+                cell.border = border
+                if isinstance(value, str):
+                    cell.data_type = "s"
+            row += 1
+        wsd.freeze_panes = "A9"
+        wsd._report_header_row = 8
+        wsd._preserve_records = True
+        if matches:
+            wsd.auto_filter.ref = f"A8:{get_column_letter(len(coordinate_cols))}{row - 1}"
+        for cell in (wsd.cell(3,3), wsd.cell(4,3), wsd.cell(5,3), wsd.cell(6,3), wsd.cell(7,3)):
+            if isinstance(cell.value,str):cell.data_type="s"
 
     # ==================== 数据来源 ====================
     sources = analysis.get("sources") or {}
@@ -483,6 +533,49 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
                 ws4.cell(row=r + 1 + i, column=1, value=w)
 
     # ==================== 器件清单 ====================
+    # ==================== 能力库覆盖 ====================
+    coverage_ledger = (analysis.get("capability_coverage") or {}).get("ledger") or []
+    if coverage_ledger:
+        wsv = wb.create_sheet("能力库覆盖")
+        wsv.cell(row=1, column=1, value="能力库逐项覆盖状态：未判定不等于通过").font = title_font
+        cov_headers = ["序号", "类别", "能力项", "能力值", "覆盖状态", "本次设计值",
+                       "判定结果", "缺少什么 / 需要什么资料", "取值来源", "能力库路径"]
+        for c, h in enumerate(cov_headers, 1):
+            wsv.cell(row=3, column=c, value=h)
+        style_header(wsv, 3, len(cov_headers))
+        for c, w in zip(range(1, len(cov_headers) + 1), (6, 12, 30, 18, 16, 14, 12, 58, 18, 34)):
+            wsv.column_dimensions[get_column_letter(c)].width = w
+        verdict_text = {"pass": "符合", "fail": "不符合", "warn_limit": "接近上限", "info": "未判定", "review": "需复核"}
+        fills = {"已由检查判定": "E2EFDA", "已判定": "E2EFDA", "缺数据": "FFEB9C", "未接入": "FFC7CE",
+                 "部分检查": "FFEB9C", "已取得数据": "FFEB9C"}
+        row = 4
+        ordered = sorted(coverage_ledger, key=lambda r: (r["state"], r["category"], r["item"]))
+        for number, item in enumerate(ordered, 1):
+            values = [number, item.get("category", ""), item.get("item", ""), item.get("capability", ""),
+                      item.get("state", ""), _fmt(item.get("design")),
+                      verdict_text.get(item.get("verdict"), item.get("verdict") or ""),
+                      item.get("need") or ("已判定，无需补充" if item.get("state") in ("已由检查判定", "已判定") else ""),
+                      item.get("source", ""), item.get("path", "")]
+            for c, value in enumerate(values, 1):
+                cell = wsv.cell(row=row, column=c, value=value)
+                cell.border = border
+                cell.alignment = wrap
+                if isinstance(value, str):
+                    cell.data_type = "s"
+            state_cell = wsv.cell(row=row, column=5)
+            color = fills.get(item.get("state", ""), "FFFFFF")
+            state_cell.fill = PatternFill(start_color=color, end_color=color, fill_type="solid")
+            row += 1
+        stats = analysis.get("capability_coverage") or {}
+        wsv.freeze_panes = "A4"
+        wsv.auto_filter.ref = f"A3:{get_column_letter(len(cov_headers))}{row - 1}"
+        wsv.cell(row=row + 1, column=1,
+                 value=(f"合计 {stats.get('total', 0)} 项：已由检查判定 {stats.get('covered', 0)} 项 · "
+                        f"本次自动判定 {stats.get('judged', 0)} 项 · 缺数据 {stats.get('missing', 0)} 项 · "
+                        f"未接入 {stats.get('unmapped', 0)} 项"))
+        wsv.cell(row=row + 2, column=1,
+                 value="缺数据/未接入项需要补资料或人工核对，不计入通过项；已判定项的结论不受影响。")
+
     comps = _components_dict(analysis.get("components"))
     if comps.get("ok") and comps.get("refdes"):
         wsc = wb.create_sheet("器件清单")
@@ -510,6 +603,18 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None):
             state_sheet.append([row["check_key"], row["label"], row["phase_label"], row["verdict_label"],
                                 " / ".join(s.get("scope", "") for s in row.get("scopes", [])),
                                 "；".join(row.get("sources", [])), "否"])
+    if analysis.get("bom_analysis"):
+        sheet = wb.create_sheet("BOM与CAD核对")
+        sheet.append(["位号", "料号", "封装", "面别", "DNP", "核对状态", "问题", "BOM来源", "SHA256"])
+        bom = analysis["bom_analysis"]
+        for row in bom["rows"]:
+            sheet.append([row.get(k, "") for k in ("refdes", "part_number", "footprint", "side", "dnp", "status")]
+                         + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"]])
+        detail = wb.create_sheet("BOM核对问题")
+        detail.append(["状态", "位号", "检查", "原因", "来源"])
+        for row in analysis.get("bom_findings", []):
+            detail.append([row.get(k, "") for k in ("status", "refdes", "rule", "reason", "source")])
+        _sanitize_workbook(wb)
     return wb
 
 
@@ -528,7 +633,8 @@ def _cap_cov_text(analysis: dict) -> str:
         return "未统计"
     judged = cov.get("covered", 0) + cov.get("judged", 0)
     return (f"共 {cov['total']} 项: 已判定 {judged} 项, "
-            f"缺数据 {cov.get('missing', 0)} 项, 未接入 {cov.get('unmapped', 0)} 项")
+            f"缺数据 {cov.get('missing', 0)} 项, 未接入 {cov.get('unmapped', 0)} 项"
+            f" · 逐项见「能力库覆盖」页")
 
 
 def generate_dfm_text(analysis: dict, output_path: str,
@@ -577,6 +683,11 @@ def generate_dfm_text(analysis: dict, output_path: str,
         lines.append(f"  器件: 读不到 — {comps.get('reason', 'BRD 无 Part.xml')}")
     if holes.get("pth_span_count") or holes.get("npth_span_count"):
         lines.append(f"  能力库覆盖: {_cap_cov_text(analysis)}")
+        ledger = (analysis.get("capability_coverage") or {}).get("ledger") or []
+        for item in sorted(ledger, key=lambda row: (row["state"], row["category"], row["item"])):
+            if item["state"] in ("缺数据", "未接入"):
+                lines.append(f"    [{item['state']}] {item['category']} / {item['item']} "
+                             f"能力 {item['capability'] or '未提供'}；需要 {item['need'] or '未说明'}")
         lines.append(f"  钻孔分类: PTH {holes.get('pth_span_count', 0)} 种 / "
                      f"NPTH {holes.get('npth_span_count', 0)} 种"
                      + (f" (NPTH 孔径 {'/'.join(f'{v:.3f}' for v in holes['npth_sizes_mm'][:4])}mm)"
@@ -677,6 +788,17 @@ def generate_dfm_text(analysis: dict, output_path: str,
     lines.append("")
     lines.append("=" * 70)
 
+    if analysis.get("hole_measurements"):
+        lines.append("孔工艺实测（15mil为中心距；未知不放行）:")
+        for row in analysis["hole_measurements"]:
+            lines.append(f"[{row.get('status')}] {row.get('item')} {row.get('object_id')}/{row.get('other_object_id','')} "
+                f"{row.get('layer')} X={row.get('x_mm')} Y={row.get('y_mm')} mm "
+                f"实测={row.get('measured')} 要求={row.get('capability')} mm；"
+                f"{row.get('note','')}；来源={row.get('source','')}；规则={row.get('rule_source','')}")
+    if analysis.get("bom_analysis"):
+        lines.append("BOM/CAD身份与属性核对（不代表完整装配几何）:")
+        for row in analysis.get("bom_findings", []):
+            lines.append(f"[{row.get('status')}] {row.get('refdes', '')} {row.get('rule')}：{row.get('reason')}；来源={row.get('source')}")
     content = "\n".join(lines)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:

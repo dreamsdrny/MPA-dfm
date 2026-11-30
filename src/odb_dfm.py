@@ -10,10 +10,10 @@ from src.layout_geometry import ScanLimits
 from src.pcb_object_checks import scan_object_checks
 
 
-def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None):
+def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None):
     started = perf_counter()
     before = source_fingerprint(path)
-    layout = parse_odb(path, step=step, object_checks_only=True)
+    layout = parse_odb(path, step=step)
     if layout["status"] == "needs_step":
         raise ValueError("ODB++ 有多个 step，请选择: " + ", ".join(layout["steps"]))
     films, pads, vias, errors = {}, [], [], []
@@ -28,7 +28,8 @@ def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_pa
     for row in layout["films"]:
         role = row["role"]
         if role == "copper":
-            role = "copper_top" if row["copper_index"] == 1 else "copper_bottom"
+            role = ("copper_top" if row["copper_index"] == 1 else "copper_bottom" if row["copper_index"] == count
+                    else f"copper_L{row['copper_index']}")
         elif role in ("mask", "paste"):
             if row["side"] not in ("TOP", "BOTTOM"):
                 errors.append(row["name"] + ": 面别未知，未参与对象检查")
@@ -75,6 +76,14 @@ def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_pa
     # prevent claiming complete object coverage even if a subset can be measured.
     complete = not errors and not unknown_pads and layout.get("component_complete") is True and len(layout["warnings"]) == 1
     bundle = scan_object_checks(films, pads, vias, ScanLimits(**(scan_limits or {})), object_rules, complete)
+    from src.adapters.hole_process_inputs import odb_process_inputs
+    from src.domain.hole_manufacturing import scan_hole_manufacturing
+    process_holes, process_films, outline, process_options = odb_process_inputs(path, layout, geometry_options)
+    process = scan_hole_manufacturing(process_holes, process_films, count, process_options, outline,
+                                      ScanLimits(**(scan_limits or {})))
+    bundle["checks"].extend(process["checks"])
+    bundle["coverage"].extend(process["coverage"])
+    errors.extend(process["errors"])
     errors.extend(bundle["errors"])
     bundle["coverage"].append(dict(rule="odb_pad_identity", status="partial" if unknown_pads else
                                   "measured" if pads else "missing", checked=len(pads), missing=unknown_pads,
@@ -98,6 +107,7 @@ def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_pa
         from src.gerber_analysis import write_preview
         preview = write_preview(dict(films=list(films.values()), checks=bundle["checks"], errors=errors), preview_path)
     return dict(schema_version=1, input=before, selected_step=layout["selected_step"],
+                hole_measurements=process["measurements"], hole_process_rules=process["rules"],
                 checks=bundle["checks"], geometry_coverage=bundle["coverage"], errors=errors,
                 warnings=layout["warnings"], object_counts=bundle["object_counts"],
                 rule_file=bundle["rule_file"], scan_stats=bundle["scan_stats"],
@@ -118,6 +128,7 @@ def attach_odb_result(pcb, bundle, design_unit=""):
     """Reuse existing PCB issue/coordinate/report pipeline; never guess BRD alignment."""
     from src.gerber_analysis import attach_gerber_result
     bridge = dict(checks=bundle["checks"], errors=bundle["errors"], source_label="ODB++",
+                   hole_measurements=bundle.get("hole_measurements", []), hole_process_rules=bundle.get("hole_process_rules", {}),
                   parsed_layers=[dict(path=r["source"], role=r["role"], objects=r["objects"], warnings=[])
                                  for r in bundle["parsed_layers"]], folder=bundle["input"]["path"],
                   copper_um=pcb["copper_um"], mask_bridge_checks=[], copper_layer_checks=[],

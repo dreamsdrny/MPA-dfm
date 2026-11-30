@@ -28,7 +28,7 @@ def check_packaged_smt_board(output, board, bom=""):
              patch("src.ui.dfm_dialog.messagebox.showerror",side_effect=lambda *args,**kw:errors.append(str(args))), \
              patch("src.ui.smt_panel.messagebox.showerror",side_effect=lambda *args,**kw:errors.append(str(args))), \
              patch("src.ui.dfm_dialog.AllegroSession",side_effect=lambda *args,**kw:launches.append(args)):
-            dialog=DFMDialog(root,standalone=True);dialog.sync_editor.set(False)
+            dialog=DFMDialog(root,standalone=True,auto_process_brd=False);dialog.sync_editor.set(False)
             def wait():
                 deadline=time.monotonic()+900
                 while (dialog.tasks.pending or dialog._loading) and time.monotonic()<deadline:
@@ -91,7 +91,7 @@ def check_packaged_pcb(output, board="", gerber="", board_type="rigid", native=F
                  patch("src.ui.smt_panel.messagebox.showerror",side_effect=lambda *args,**kw:errors.append(str(args))), \
                  patch("src.ui.paths.default_output_dir",return_value=str(output.parent/"app-output")), \
                  patch("src.ui.dfm_dialog.AllegroSession", side_effect=lambda *args, **kw: editor_launches.append(args)):
-            dialog = DFMDialog(root, standalone=True)
+            dialog = DFMDialog(root, standalone=True, auto_process_brd=False)
             # This command validates manufacturing workers, not interactive CAD.
             dialog.sync_editor.set(False)
             hidden_before_ready = root.state() == "withdrawn"

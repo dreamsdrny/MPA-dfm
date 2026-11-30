@@ -71,7 +71,7 @@ def prepare_native_nc(manifest, aligned):
 
 def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="rigid", capability_level="standard",
                               editor_path="", odb_exporter="", out_dir="", geometry_options=None,
-                              design_unit="", coordinate_dir="", timeout=180, progress=None):
+                              design_unit="", coordinate_dir="", timeout=180, progress=None, allow_partial_sources=False):
     manifest = export_brd_manufacturing(brd_path, out_dir or str(Path(brd_path).resolve().parent/"Manufacturing_DFM"),
                                        editor_path, odb_exporter, timeout, progress)
     verify_export_manifest(manifest)
@@ -128,6 +128,7 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
             if progress:
                 progress("odb_analysis")
             objects = analyze_odb(stages["odb"]["path"], object_rules=options.get("object_rules"),
+                                   geometry_options=options,
                                   preview_path=run_dir/"DFM_ODB_preview.html")
             if design.get("layer_count") and objects["copper_layer_count"] != design["layer_count"]:
                 raise ValueError("ODB++ 铜层数与当前 BRD 不一致，拒绝对象结果")
@@ -152,11 +153,17 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
         if nc_inputs is None:
             nc_inputs = prepare_native_nc(manifest, False)
         drill_options = dict(options, **nc_inputs)
+        # This branch has NC only, never the Gerber films that established the
+        # earlier alignment. Do not reuse their BRD copper/object alignment.
+        for key in ("pad_geometry", "via_geometry", "manufacturing_holes"):
+            if drill_options.get(key):
+                drill_options[key] = dict(drill_options[key], alignment_confirmed=False)
         extra = scan_layout_checks(manifest["directory"], [], set(), [], [], GeometryCollection(),
                                    load_capability(board_type, capability_level, factory),
                                    copper_layers(design, design.get("copper_um", 35)), drill_options,
                                    ScanLimits(**options.get("scan_limits", {})))
         geometry = dict(checks=extra["checks"], errors=extra["errors"], source_label="NC Drill",
+                         hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                         parsed_layers=extra["drill_layers"], folder=nc_inputs["drill_directory"],
                         copper_um=design.get("copper_um", 35), mask_bridge_checks=[], copper_layer_checks=[],
                         geometry_coverage=extra["coverage"], geometry_complete=False,
@@ -168,7 +175,13 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
         if objects:
             merge_geometry_metadata(result, geometry, objects)
     if geometry is None and objects is None:
-        raise ValueError("本次没有可执行的制造几何资料，未返回仅参数分析结果。导出日志：" + manifest["manifest_path"])
+        if not allow_partial_sources:
+            raise ValueError("本次没有可执行的制造几何资料，未返回仅参数分析结果。导出日志：" + manifest["manifest_path"])
+        result["geometry_executed"] = False
+        result["geometry_complete"] = False
+        result.setdefault("release_blockers", []).append("仅取得BRD部分数据；制造几何未取得，不可全板放行")
+        coverage.append(dict(rule="manufacturing_geometry_unavailable", status="missing",
+                             note="BRD参数已比较；未取得可执行的制造几何", required_data="Gerber/ODB++或可用原生导出器"))
     result.setdefault("geometry_coverage", []).extend(coverage)
     result["geometry_requirements"] = [dict(r) for r in result["geometry_coverage"] if r["status"] != "measured"]
     for row in result["geometry_coverage"]:

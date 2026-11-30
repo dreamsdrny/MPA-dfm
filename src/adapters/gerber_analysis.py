@@ -519,6 +519,7 @@ def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standa
                                ("silkscreen_to_outline", silk_present and edge_is_authoritative and bool(_to_mm(silk_cap.get("min_to_outline"))))):
             inspection_evidence.append(dict(check_key=key, scope=side, inspected=available, complete=False, source="Gerber"))
     return dict(checks=results, films=films, errors=errors, tolerance_mm=TOLERANCE,
+                hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                 inspection_evidence=inspection_evidence,
                 rule_sha256=rule_sha256,
                 copper_um=copper_um, mask_bridge_checks=mask_bridge_checks,
@@ -546,12 +547,14 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     unit = normalize_unit(design_unit)
     groups = {}
     for check in bundle["checks"]:
+        from src.domain.finding_identity import tag_finding
+        tag_finding(check)
         row = _point(dict(check, brd_unit=unit or "未知"), check, unit)
         if not check.get("brd_alignment"):
             row.pop("command", None)
             row["note"] += "；制造文件到 BRD 的坐标对齐未验证，不生成 Allegro 跳转命令"
         result.setdefault("problem_locations", []).append(row)
-        key = (check["field"], check["layer"], check["capability"], check["source"])
+        key = (check["rule_id"], check["limit_id"], check["layer"], check["source"])
         groups.setdefault(key, []).append(check)
     for i, checks in enumerate(groups.values(), 1):
         failures = [check for check in checks if check["status"] == "fail"]
@@ -566,6 +569,9 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
         result.setdefault("issues", []).append(make_issue(f"{'ODB' if label == 'ODB++' else 'NC' if label == 'NC Drill' else 'GBR'}-{i:02d}", label, first["item"], "高" if failed else "中",
             message, measured=first["measured"], required=first["capability"], unit=first.get("unit", "mm"),
             count=len(checks), x=first["x_mm"], y=first["y_mm"], layer=first["layer"], note=first["note"]))
+        result["issues"][-1].update(rule_id=first["rule_id"], limit_id=first["limit_id"],
+            field=first["field"], comparison=first.get("comparison", ""),
+            member_ids=[check["finding_id"] for check in checks], source_detail=first["source"])
     result["error_count"] = sum(c["status"] == "fail" for c in result["items"])
     result["warning_count"] = sum(c["status"] == "warn_limit" for c in result["items"])
     result["errors"] = [c.get("message", "") for c in result["items"] if c["status"] == "fail"]
@@ -594,6 +600,8 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     result["copper_balance"] = bundle.get("copper_balance", [])
     result["geometry_scan_stats"] = bundle.get("scan_stats", [])
     result["geometry_elapsed_seconds"] = bundle.get("elapsed_seconds")
+    result.setdefault("hole_measurements", []).extend(deepcopy(bundle.get("hole_measurements", [])))
+    result["hole_process_rules"] = deepcopy(bundle.get("hole_process_rules", {}))
     for copper in bundle["copper_layer_checks"]:
         result["items"].append(dict(category="Gerber 逐铜层覆盖", item=f"{copper['layer']} 线宽/线距扫描",
             field="gerber_copper_scan", design=None, capability=None, unit="mm",

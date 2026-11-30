@@ -22,6 +22,8 @@ class GerberPanel(ttk.Frame):
         super().__init__(master, padding=12)
         self.tasks, self.on_change = tasks, on_change
         self.source = tk.StringVar()
+        self.source_kind = "gerber"
+        self.bundle_inputs = lambda: {}
         self.factory = tk.StringVar(value="hongban")
         self.board_type = tk.StringVar(value="rigid")
         self.level = tk.StringVar(value="standard")
@@ -155,13 +157,15 @@ class GerberPanel(ttk.Frame):
         if path:
             self.load(path)
 
-    def load(self, path):
+    def load(self, path, kind="gerber", step=None):
         if "gerber-import" in self.tasks.pending or "gerber-analysis" in self.tasks.pending:
             return
         path = path.strip().strip('"')
+        self.source_kind = kind
         self.source.set(path)
         revision = self.revision
-        self.status.set("正在后台读取 Gerber 图层…")
+        label = "ODB++" if kind == "odb" else "Gerber"
+        self.status.set(f"正在后台读取 {label} 图层…")
         def done(info):
             if revision != self.revision:
                 return
@@ -173,7 +177,12 @@ class GerberPanel(ttk.Frame):
             self.status.set(f"已导入 {len(info['layers'])} 个图层 · 未识别 {unknown} · 读取错误 {len(info['errors'])}；确认能力设置后执行分析。"
                             + ("\n" + "；".join(info["errors"][:3]) if info["errors"] else ""))
             self.on_change()
-        self.tasks.submit("gerber-import", lambda: import_gerber(path), done,
+        def read():
+            if kind == "odb":
+                from src.application.source_bundle import import_odb
+                return import_odb(path, step)
+            return import_gerber(path)
+        self.tasks.submit("gerber-import", read, done,
             lambda error: self.failed(error, revision, "Gerber 导入失败"))
 
     @property
@@ -217,6 +226,7 @@ class GerberPanel(ttk.Frame):
         if not self.ready:
             return
         try:
+            extras = deepcopy(self.bundle_inputs())
             design = {"copper_um": normalize_copper_um(self.copper.get()) if self.copper.get().strip() else None,
                       "stackup": deepcopy(self.stackup)}
             if self.layer_count.get().strip():
@@ -247,12 +257,19 @@ class GerberPanel(ttk.Frame):
             self.state = "complete"
             self.show_layers(result.get("gerber_layers", []))
             self.results.render_capability(result)
-            self.status.set(f"Gerber 分析完成 · {len(result['gerber_layers'])} 个图层 · 不符合 {result['error_count']} · "
+            label = "ODB++" if kind == "odb" else "Gerber / 协同资料"
+            self.status.set(f"{label} 分析完成 · {len(result['gerber_layers'])} 个图层 · 不符合 {result['error_count']} · "
                             f"待复核 {result['warning_count']} · {result.get('verdict', '')}；覆盖缺口请查看结果页签。")
             self.on_change()
-        self.tasks.submit("gerber-analysis", lambda: run_gerber_analysis(request), done,
+        def compute():
+            if kind == "gerber" and not extras:
+                return run_gerber_analysis(request)
+            from src.application.source_bundle import run_independent
+            return run_independent(request, kind=kind, **extras)
+        kind = self.source_kind
+        self.tasks.submit("gerber-analysis", compute, done,
             lambda error: self.failed(error, revision, "Gerber 分析失败"))
-        self.status.set("正在后台执行 Gerber / NC Drill 几何检查…")
+        self.status.set("正在后台执行已导入制造资料 / BOM 检查…")
         self.on_change()
 
     def preview(self):
@@ -267,7 +284,7 @@ class GerberPanel(ttk.Frame):
         from tempfile import mkdtemp
         result = deepcopy(self.last_result)
         revision = self.revision
-        source = Path(result["input_gerber"])
+        source = Path(result.get("input_gerber") or result["input_odb"])
         if preview:
             path = str(Path(mkdtemp(prefix="evan-gerber-report-")) / "Gerber报告预览.xlsx")
         else:

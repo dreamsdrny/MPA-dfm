@@ -24,6 +24,18 @@ def deployment_status(base=None, resources=None, license_path=None):
     # Signature protects the manifest; SHA-256/CRC32 protect every listed config.
     manifest = verify_signed(read_document(resources/"config"/"integrity_manifest.json"), public)
     verify_manifest(resources, manifest)
+    if policy.get("embedded_release_required"):
+        if license_path:
+            raise IntegrityError("本版本仅使用程序内置授权，不能外部替换")
+        from src.infrastructure.embedded_release import read_embedded_release
+        envelope, digest, prefix_size = read_embedded_release(sys.executable)
+        release = verify_signed(envelope, public)
+        if (release.get("kind") != "embedded_release" or release.get("app_id") != app_id
+                or release.get("executable_sha256") != digest or release.get("executable_bytes") != prefix_size):
+            raise IntegrityError("内置发行信息与程序不匹配 / Embedded executable mismatch")
+        license_data = validate_license(release.get("license"), public, app_id, target_sha256=digest)
+        return dict(license=license_data, config_manifest=manifest, app_id=app_id,
+                    embedded_release=release.get("release", {}), authorization_mode="embedded")
     revoked = []
     revocations = base/"revocations.json"
     if revocations.exists():

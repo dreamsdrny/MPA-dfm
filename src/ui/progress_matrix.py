@@ -25,6 +25,7 @@ class ProgressMatrix(tk.Canvas):
         self.stages = []
         self.active = -1
         self.completed = set()
+        self.skipped = set()
         self.stage_fraction = None
         self.label = ""
         self._target = 0.0
@@ -33,20 +34,29 @@ class ProgressMatrix(tk.Canvas):
         self._started = 0.0
         self._job = None
         self.bind("<Destroy>", self._destroyed, add="+")
+        self.bind("<Configure>", lambda _event: self._draw())
         self._draw()
 
     # ------------------------------------------------------------------ 接口
     def set_stages(self, stages):
+        self._stop()
         self.stages = [str(row) for row in stages]
+        self._display = self._target = 0.0
         self.completed = set()
+        self.skipped = set()
         self.active = -1
         self.stage_fraction = None
         self._recompute()
         self._draw()
 
     def start(self, stages=None, label=""):
+        self._stop()
         if stages is not None:
             self.set_stages(stages)
+        else:
+            self.completed.clear()
+            self.skipped.clear()
+            self._display = self._target = 0.0
         self.state = RUNNING
         self.active = 0
         self.stage_fraction = None
@@ -66,13 +76,18 @@ class ProgressMatrix(tk.Canvas):
             index = self.stages.index(stage)
         else:
             return  # 未知阶段不推进，避免动画比真实工作更“像完成了”
-        self.completed.update(self.stages[:index])
+        if index < self.active:
+            return  # delayed/out-of-order events cannot move a run backwards
+        if 0 <= self.active < len(self.stages) and index != self.active:
+            self.completed.add(self.stages[self.active])
         self.active = index
         self.stage_fraction = None
         self.state = RUNNING
         self.label = label or self.stages[index]
         self._recompute()
-        self._tick()
+        self._draw()
+        if self._job is None:
+            self._job = self.after(90, self._tick)
 
     def set_fraction(self, fraction):
         """当前阶段内的真实完成比例（0~1）；None 表示不可测，只做脉冲。"""
@@ -80,22 +95,30 @@ class ProgressMatrix(tk.Canvas):
         self._recompute()
         self._draw()
 
+    def complete_stage(self, stage):
+        if self.state == RUNNING and stage in self.stages:
+            self.completed.add(stage)
+            self._recompute()
+            self._draw()
+
     def finish(self, state=COMPLETE, label=""):
         self.state = state if state in (COMPLETE, PARTIAL, ERROR) else COMPLETE
-        self.completed = set(self.stages)
-        self.active = max(len(self.stages) - 1, 0)
-        self.stage_fraction = 1.0
+        if self.state != ERROR:
+            if 0 <= self.active < len(self.stages):
+                self.completed.add(self.stages[self.active])
+            self.skipped = set(self.stages) - self.completed
+            self.stage_fraction = 1.0
         self.label = label or {"complete": "本轮执行完成", "partial": "执行完成，仍有资料缺口",
                                "error": "执行失败"}[self.state]
         self._recompute()
-        if self.state == COMPLETE:
-            self._display = self._target
+        self._display = self._target  # stopped animation must show actual terminal stage count, including PARTIAL
         self._stop()  # 结束态不再空转动画
         self._draw()
 
     def reset(self, label="未执行"):
         self.state = IDLE
         self.completed = set()
+        self.skipped = set()
         self.active = -1
         self.stage_fraction = None
         self.label = label
@@ -106,14 +129,15 @@ class ProgressMatrix(tk.Canvas):
     def snapshot(self):
         return dict(state=self.state, target=round(self._target, 4), display=round(self._display, 4),
                     filled=self._filled(), total=self.total, completed=len(self.completed),
-                    stages=len(self.stages), label=self.label)
+                    stages=len(self.stages), skipped=len(self.skipped), label=self.label)
 
     # ------------------------------------------------------------------ 内部
     def _recompute(self):
         if self.state == IDLE:
             self._target = 0.0
         elif self.state in (COMPLETE, PARTIAL, ERROR):
-            self._target = 1.0 if self.state == COMPLETE else max(0.05, len(self.completed) / max(len(self.stages), 1))
+            self._target = 1.0 if self.state == COMPLETE else (len(self.completed) / max(len(self.stages), 1)
+                if self.state == PARTIAL else min(1.0, (len(self.completed) + int(self.active >= 0)) / max(len(self.stages), 1)))
         elif not self.stages:
             self._target = 0.0
         else:
@@ -155,7 +179,8 @@ class ProgressMatrix(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        width, height = self.winfo_width() or int(self.cget("width")), self.winfo_height() or int(self.cget("height"))
+        width = self.winfo_width() if self.winfo_width() > 1 else int(self.cget("width"))
+        height = self.winfo_height() if self.winfo_height() > 1 else int(self.cget("height"))
         pad, text_space = 10, 22
         self.create_rectangle(2, 2, width - 2, height - 2 - text_space, outline=COLORS["border"], width=2)
         filled = self._filled()

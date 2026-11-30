@@ -263,25 +263,65 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
     via_data = options.get("via_geometry", {})
     if not isinstance(via_data, dict):
         raise ValueError("via_geometry 必须为对象")
+    via_rows = via_data.get("vias", [])
+    if not isinstance(via_rows, list):
+        raise ValueError("via_geometry.vias 必须为逐过孔数组")
+    via_missing = 0
+    missing_layers = {}
+    via_seen = set()
+
+    def via_polygon(obj, key, ident):
+        try:
+            coords = obj[key]
+            if not isinstance(coords, (list, tuple)) or any(
+                    not isinstance(p, (list, tuple)) or len(p) != 2 or
+                    any(isinstance(v, bool) or not isfinite(float(v)) for v in p) for p in coords):
+                raise ValueError("轮廓坐标无效")
+            shape = Polygon(coords)
+            if shape.is_empty or not shape.is_valid or shape.area <= 0:
+                raise ValueError("轮廓多边形无效")
+            return shape
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"过孔 {ident}: {key} 需要有效毫米多边形") from exc
+
     if via_data.get("unit") == "mm" and via_data.get("coordinate_system") == "gerber" and via_data.get("alignment_confirmed") is True:
-        for obj in via_data.get("vias", []):
-            layer = indexed.get(obj.get("layer"))
-            if not layer or not isinstance(obj.get("id"), str) or not obj["id"].strip():
-                raise ValueError("过孔需要有效 id 和铜层 layer")
-            shape = Polygon(obj["outline"])
-            if any(not isfinite(float(v)) or isinstance(v, bool) for p in obj["outline"] for v in p) or shape.is_empty or not shape.is_valid or shape.area <= 0:
-                raise ValueError("过孔铜盘轮廓无效")
+        for obj in via_rows:
+            if not isinstance(obj, dict):
+                raise ValueError("逐过孔记录必须为对象")
+            ident, index = obj.get("id"), obj.get("layer")
+            if (not isinstance(ident, str) or not ident.strip() or isinstance(index, bool)
+                    or not isinstance(index, int) or index < 1):
+                raise ValueError("过孔需要有效 id 和正整数铜层 layer")
+            if (ident, index) in via_seen:
+                raise ValueError(f"过孔 id/layer 重复：{ident}/L{index}")
+            via_seen.add((ident, index))
+            shape = via_polygon(obj, "outline", ident)
+            hole = via_polygon(obj, "hole_outline", ident) if obj.get("hole_outline") is not None else None
+            layer = indexed.get(index)
+            if layer is None:
+                # A valid layer number is not proof its final copper film was
+                # exported/parsed. NC-only fallback has no copper at all.
+                via_missing += 1
+                missing_layers.setdefault(index, []).append(ident)
+                continue
             via = dict(obj, layer=layer[0]["role"], geometry=shape)
-            if obj.get("hole_outline"):
-                hole = Polygon(obj["hole_outline"])
-                if any(not isfinite(float(v)) or isinstance(v, bool) for p in obj["hole_outline"] for v in p) or hole.is_empty or not hole.is_valid or hole.area <= 0:
-                    raise ValueError("过孔孔壁轮廓无效")
+            if hole is not None:
                 via["hole_geometry"] = hole
             vias.append(via)
-    elif via_data.get("vias"):
+        if missing_layers:
+            detail = "；".join(f"L{index}: {len(ids)} 个（{', '.join(ids[:5])}）" for index, ids in sorted(missing_layers.items()))
+            errors.append("过孔对应铜层未取得或未解析，未进行该层过孔对象量测：" + detail)
+    elif via_rows:
+        via_missing = len(via_rows)
         errors.append("逐过孔资料未确认 Gerber 毫米对齐，未进行对象检查")
+    if via_rows:
+        covered("via_copper_layer", "partial" if vias and via_missing else "missing" if via_missing else "measured",
+                f"可关联铜层 {len(vias)} 个过孔对象；未判定 {via_missing} 个；"
+                + "；".join(f"L{index}: {', '.join(ids[:5])}" for index, ids in sorted(missing_layers.items())),
+                "逐过孔有效 id/正整数 layer/铜盘轮廓 + 对应最终铜层 + 明确毫米坐标对齐",
+                checked=len(vias), missing=via_missing)
     extra = scan_object_checks(available, objects, vias, limits, options.get("object_rules"),
-                               complete=pad_data.get("complete") is True, rule_bundle=object_rule_bundle)
+                               complete=pad_data.get("complete") is True and not via_missing, rule_bundle=object_rule_bundle)
     for row in extra["checks"]:
         emit(available[row["layer"]], Point(row["x_mm"], row["y_mm"]), row["item"], row["field"],
              row["measured"], row["capability"], row["status"], row["note"], unit=row["unit"],

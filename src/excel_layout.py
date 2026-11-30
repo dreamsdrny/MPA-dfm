@@ -17,15 +17,18 @@ def wrapped_lines(text, width):
 
 
 def format_workbook(wb):
+    internal_links = [cell.hyperlink for sheet in wb for cells in sheet for cell in cells
+                      if cell.hyperlink and cell.hyperlink.target and cell.hyperlink.target.startswith("#")]
     for ws in wb:
         picture_rows = getattr(ws, "_issue_picture_rows", [])
         # Loaded workbooks have drawing anchors but not custom Python metadata.
         loaded_pictures = bool(getattr(ws, "_images", [])) and not picture_rows
         columns = ws.max_column
-        header=1
+        header=getattr(ws, "_report_header_row", 1)
         for row in ws.iter_rows(min_row=1,max_row=min(8,ws.max_row)):
             labels={str(c.value) for c in row if c.value is not None}
-            if {"序号","规则名称"}<=labels or {"序号","问题点(code)"}<=labels or {"字段","来源","置信度"}<=labels:
+            if ({"序号","规则名称"}<=labels or {"序号","问题点(code)"}<=labels or
+                    {"序号", "位号", "X(mm)", "Y(mm)"} <= labels or {"字段","来源","置信度"}<=labels):
                 header=row[0].row
         for col in range(1,columns+1):
             letter=get_column_letter(col)
@@ -41,7 +44,7 @@ def format_workbook(wb):
         # on Excel's 409pt maximum height. Merged cover sections are kept intact.
         merged_rows={r for area in ws.merged_cells.ranges for r in range(area.min_row,area.max_row+1)}
         for row in range(ws.max_row,0,-1):
-            if row in merged_rows or loaded_pictures:
+            if row in merged_rows or loaded_pictures or getattr(ws, "_preserve_records", False):
                 continue
             parts=[]
             for col in range(1,columns+1):
@@ -64,6 +67,13 @@ def format_workbook(wb):
             if count>1:
                 styles=[copy(ws.cell(row,col)._style) for col in range(1,columns+1)]
                 ws.insert_rows(row+1,count-1)
+                # Internal links targeting rows after this insertion must move
+                # together with their data (e.g. representative image links).
+                for link in internal_links:
+                    import re
+                    match = re.fullmatch(r"#'([^']+)'!([A-Z]+)(\d+)",link.target)
+                    if match and match[1] == ws.title and int(match[3]) > row:
+                        link.target=f"#'{ws.title}'!{match[2]}{int(match[3])+count-1}"
                 picture_rows = [(image, anchor_row+count-1 if anchor_row > row else anchor_row, column)
                                 for image, anchor_row, column in picture_rows]
                 if row<header:header+=count-1

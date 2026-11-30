@@ -30,7 +30,19 @@ def check_packaged_gerber(output):
         workbook = load_workbook(report, read_only=True)
         sheets = workbook.sheetnames
         workbook.close()
+        from src.domain.pcb_issues import group_issues
+        grouped = group_issues(result["issues"], result.get("problem_locations", []))
+        ledger = (result.get("capability_coverage") or {}).get("ledger") or []
+        unjudged = [row for row in ledger if row["state"] not in ("已由检查判定", "已判定")]
+        coverage = result.get("capability_coverage") or {}
         return {"synthetic_data": True, "brd_required": False, "cadence_required": False,
                 "layers": len(result["gerber_layers"]), "problem_locations": len(result["problem_locations"]),
                 "geometry_executed": result["geometry_executed"], "releasable": result["releasable"],
-                "report": str(report), "sheets": sheets, "preview": result["gerber_preview"]}
+                "report": str(report), "sheets": sheets, "preview": result["gerber_preview"],
+                "issues": len(result["issues"]), "grouped_issues": len(grouped),
+                "issue_pages": len([name for name in sheets if name.startswith("Issue") and name != "Issue summary"]),
+                "coverage_sheet": "能力库覆盖" in sheets, "coverage_total": len(ledger),
+                "coverage_unjudged": len(unjudged),
+                "coverage_counts_match": bool(ledger) and len(unjudged) == coverage.get("missing", 0) + coverage.get("unmapped", 0),
+                "coverage_judged_match": sum(1 for row in ledger if row["state"] in ("已由检查判定", "已判定"))
+                                          == coverage.get("judged_total", 0)}

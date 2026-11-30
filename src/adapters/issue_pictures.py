@@ -21,30 +21,37 @@ def finite(value):
     return value if math.isfinite(value) else None
 
 
-def pcb_entries(pcb):
+def pcb_entries(pcb, grouped=None):
+    from src.domain.pcb_issues import issue_locations
+
     entries = []
     locations = pcb.get("problem_locations", [])
-    for issue in pcb.get("issues", []):
-        matches = [point for point in locations if point.get("item") == issue.get("rule")
-                   and (not issue.get("layer") or point.get("layer") == issue["layer"])]
+    for issue in (grouped if grouped is not None else pcb.get("issues", [])):
+        matches = issue_locations(issue, locations)
         point = next((p for p in matches if finite(p.get("x_mm")) is not None and finite(p.get("y_mm")) is not None), {})
         entries.append(dict(issue, scope="PCB", label=issue.get("rule", ""), description=issue.get("description", ""),
             x_mm=point.get("x_mm", issue.get("x")), y_mm=point.get("y_mm", issue.get("y")),
             refdes=point.get("refdes", issue.get("from", "")), other_refdes=point.get("other_refdes", ""),
             source=point.get("source") or issue.get("source", ""), layer=point.get("layer") or issue.get("layer", ""),
             coordinate_system="gerber" if point.get("brd_alignment") is False or issue.get("category") in ("Gerber", "NC Drill") else "brd",
-            caption="代表位置 1 / " + str(len(matches) or issue.get("count", 1))))
+            caption="代表位置 1 / " + str(len(matches) or issue.get("count", 1)),
+            coordinate_count=len(matches),
+            # 缺数据/未接入没有实测图形，不再重复截图占位
+            picture=bool(matches) and issue.get("status") != "info",
+            display_status=issue.get("display_status") or issue.get("status", "")))
     return entries
 
 
 def smt_entries(smt):
+    from src.domain.finding_identity import value_key
     groups = defaultdict(list)
     for finding in smt.get("object_findings", []) + smt.get("bom_findings", []) + smt.get("assembly_findings",[]):
         if finding.get("status") not in ("pass", "not_applicable"):
-            groups[(finding.get("field") or finding.get("rule") or finding.get("id"), finding.get("side", ""))].append(finding)
+            groups[(finding.get("field") or finding.get("rule") or finding.get("id"), finding.get("side", ""),
+                    value_key(finding.get("applied_limit", finding.get("requirement"))), finding.get("unit", ""))].append(finding)
     entries = []
     represented = set()
-    for (key, side), rows in groups.items():
+    for (key, side, _limit, _unit), rows in groups.items():
         represented.add(key)
         candidates=sorted(rows,key=lambda row:0 if row.get("status")=="fail" else 1)
         representative = next((row for row in candidates if finite(row.get("x_mm")) is not None and finite(row.get("y_mm")) is not None), candidates[0])
@@ -52,7 +59,7 @@ def smt_entries(smt):
         entries.append(dict(representative, scope="SMT", label=representative.get("label") or str(key),
             code=representative.get("id") or str(key), description=representative.get("reason", ""),
             suggestion=representative.get("advice", ""), status="fail" if failed else "review", layer=side,
-            count=len(rows), coordinate_system="brd", caption=f"代表位置 1 / {len(rows)}"))
+            count=len(rows), coordinate_system="brd", caption=f"代表位置 1 / {len(rows)}", members=rows))
     for item in smt.get("items", []):
         if item.get("status") not in ("pass", "not_applicable") and item.get("field") not in represented:
             entries.append(dict(item, scope="SMT", code=item.get("id"), label=item.get("label", ""),
@@ -250,6 +257,10 @@ class IssuePictureContext:
 
 
 def embed_picture(sheet, row, col, entry, context, note_col):
+    if not entry.get("picture", True):
+        sheet.cell(row, col, "—")
+        sheet.cell(row, note_col, "未生成图片：该项为缺数据/未接入提示，没有可截取的实测图形")
+        return False
     try:
         stream, note = context.render(entry)
     except (OSError, ValueError, TypeError, ArithmeticError) as exc:
@@ -267,7 +278,7 @@ def embed_picture(sheet, row, col, entry, context, note_col):
     return True
 
 
-def add_issue_summary(wb, entries, pcb=None, smt=None, name="Issue summary"):
+def add_issue_summary(wb, entries, pcb=None, smt=None, name="Issue summary", pictures=True):
     if name in wb.sheetnames:
         raise ValueError("问题汇总页名称重复：" + name)
     sheet = wb.create_sheet(name)
@@ -284,7 +295,39 @@ def add_issue_summary(wb, entries, pcb=None, smt=None, name="Issue summary"):
         sheet.append([index,entry.get("scope"),f"{entry.get('label','')} [{entry.get('code','')}]", "",
             entry.get("description"),entry.get("suggestion"),entry.get("count",1),entry.get("severity"),entry.get("status"),
             entry.get("layer"),finite(entry.get("x_mm")),finite(entry.get("y_mm")),entry.get("refdes"),entry.get("other_refdes"),""])
-        embed_picture(sheet,index+1,4,entry,context,15)
+        if pictures:
+            embed_picture(sheet,index+1,4,entry,context,15)
+        if entry.get("detail_sheet"):
+            sheet.cell(index+1,3).hyperlink = f"#'{entry['detail_sheet']}'!A1"
+        elif entry.get("members") and pictures:
+            # One owner for the representative crop; detail pages contain all
+            # members without drawing a duplicate image (also for combined SMT).
+            title = ("SMT_Detail" if entry.get("scope") == "SMT" else "Detail") + str(index)
+            if title in wb.sheetnames:
+                title = "Detail_" + str(len(wb.sheetnames))
+            detail = wb.create_sheet(title)
+            detail.append([entry.get("label"), "全部成员坐标；未取得位号/坐标保持空白，不猜最近器件"])
+            detail.cell(3,1,"代表图片见问题汇总对应行，每组仅一张")
+            detail.cell(3,1).hyperlink=f"#'{name}'!D{index+1}"
+            columns = ["序号", "层/面", "位号", "引脚", "另一位号", "另一引脚", "X(mm)", "Y(mm)",
+                       "实测", "要求", "单位", "来源", "原因"]
+            detail.append([])
+            detail.append(columns)
+            for number, member in enumerate(entry["members"],1):
+                detail.append([number, member.get("side") or member.get("layer"), member.get("refdes"), member.get("pin"),
+                    member.get("other_refdes"), member.get("other_pin"), finite(member.get("x_mm")), finite(member.get("y_mm")),
+                    member.get("actual"), member.get("applied_limit",member.get("requirement")), member.get("unit"),
+                    member.get("source"), member.get("reason")])
+            for col in range(1,len(columns)+1):detail.column_dimensions[detail.cell(5,col).column_letter].width=22
+            detail._report_header_row=5
+            detail._preserve_records=True
+            detail.freeze_panes="A6"
+            detail.auto_filter.ref=f"A5:M{detail.max_row}"
+            for cells in detail:
+                for cell in cells:
+                    if isinstance(cell.value,str):cell.data_type="s"
+            entry["detail_sheet"]=title
+            sheet.cell(index+1,3).hyperlink=f"#'{title}'!A1"
     for row in sheet:
         for cell in row:
             cell.alignment=Alignment(vertical="top",wrap_text=True)

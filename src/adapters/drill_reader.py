@@ -92,9 +92,27 @@ def read_drill(path, metadata=None):
             holes.append(dict(index=index, geometry=shape, diameter_mm=diameter,
                                plated=actual_plated, start_layer=start, end_layer=end,
                                process=process, alignment_confirmed=alignment,
-                               net=nets.get(str(index), "").strip()))
+                                net=nets.get(str(index), "").strip()))
+            # Explicit per-hole manufacturing metadata, never padstack-name or
+            # diameter guesses. File-level fields are an intentional default.
+            attributes = metadata.get("hole_attributes", {})
+            if not isinstance(attributes, dict) or any(not isinstance(k, str) or not re.fullmatch(r"0|[1-9]\d*", k) for k in attributes):
+                raise ValueError("hole_attributes 必须为逐孔索引映射")
+            override = attributes.get(str(index), {})
+            if not isinstance(override, dict):
+                raise ValueError("逐孔属性必须为对象")
+            for key in ("resin_filled", "is_large", "diameter_compensation_mm", "kind"):
+                value = override.get(key, metadata.get(key))
+                if key in ("resin_filled", "is_large") and value is not None and not isinstance(value, bool):
+                    raise ValueError(key+" 必须为布尔值")
+                holes[-1][key] = value
+            holes[-1]["id"] = f"{Path(path).name}:{index}"
+            holes[-1]["source"] = str(Path(path).resolve())
+            holes[-1]["brd_alignment"] = metadata.get("brd_alignment") is True
         if any(int(k) >= len(holes) for k in nets):
             raise ValueError("nets 孔索引超出实际钻孔对象范围")
+        if any(int(k) >= len(holes) for k in metadata.get("hole_attributes", {})):
+            raise ValueError("hole_attributes 孔索引超出实际钻孔对象范围")
     if any(re.search(r"unknown|unsupported|unhandled|ignored", str(n.message), re.IGNORECASE) for n in notices):
         raise ValueError("Excellon 存在未处理命令，钻孔检查未完成")
     return dict(path=str(Path(path).resolve()), role="drill", holes=holes,

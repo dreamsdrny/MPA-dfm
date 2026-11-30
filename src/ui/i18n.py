@@ -5,6 +5,15 @@ from tkinter import ttk
 
 LANGUAGE = "zh"
 TRANSLATIONS = {
+    "检查": "Checks", "问题": "Issues", "版图": "Board", "报告": "Reports",
+    "执行进度": "Run progress", "SMT 条件与明细": "SMT conditions / details",
+    "规则来源": "Rule sources", "走线工具": "Trace tools",
+    "数据源": "Data sources", "检查与执行": "Checks & execution", "问题清单": "Issues",
+    "版图定位": "Board view", "SMT 装配": "SMT assembly", "规则库": "Rules",
+    "走线查找 / 高亮": "Trace search / highlight", "演示板": "Demo board",
+    "载入本轮结果": "Load current results", "独立窗口 ↗": "Detach window ↗",
+    "读取图形…": "Read geometry…", "应用所选用途": "Apply purpose",
+    "切换主题": "Switch theme", "设置": "Settings", "工作台": "Workspace", "输出": "Output",
     "整体分析 · PCB + SMT": "Analyze all · PCB + SMT", "导出分析报告…": "Export analysis report…",
     "项目总览": "Project overview", "SMT 分析 · 供应商 / 产线": "SMT analysis · Supplier / line",
     "仅分析 SMT": "Analyze SMT only", "SMT 供应商": "SMT supplier", "补充资料 / 模型…": "Sources / models…",

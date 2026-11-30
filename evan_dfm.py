@@ -37,6 +37,206 @@ def main(argv=None) -> int:
         if index + 1 < len(argv):
             license_path = argv[index + 1]
 
+    if "--check-hole-process" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-hole-process")
+        if index+1 >= len(argv):
+            raise ValueError("--check-hole-process 需要指定验收 JSON 路径")
+        output=Path(argv[index+1]);output.parent.mkdir(parents=True,exist_ok=True)
+        result={"valid":False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.hole_process_diagnostic import check_hole_process
+            result=check_hole_process(output)
+        except Exception as exc:
+            result["error"]=str(exc)
+        output.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-brd-auto" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-brd-auto")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-brd-auto 需要指定验收 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.brd_auto_diagnostic import check_brd_auto
+            result = check_brd_auto(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-flex-vias" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-flex-vias")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-flex-vias 需要指定验收 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.flex_via_diagnostic import check_flex_vias
+            result = check_flex_vias(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-source-bundle" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-source-bundle")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.source_bundle_diagnostic import check_source_bundle
+            result = check_source_bundle(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    # Packaging diagnostic: the white top workspace exposes exactly five primary
+    # sections and one visible execution control. It still requires a valid license.
+    if "--check-top-ui" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-top-ui")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-top-ui 需要指定验收 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        root = dialog = None
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.dfm_dialog import DFMDialog
+            from src.ui.theme import COLORS
+            root = tk.Tk()
+            dialog = DFMDialog(root, standalone=True)
+            root.deiconify()
+            root.geometry("1440x900+30+30")
+            root.update()
+            sections = list(dialog.workbench.buttons)
+            scopes = list(dialog.execution_scope_combo.cget("values"))
+            visible = []
+            for key in sections + ["smt", "rules", "traces"]:
+                dialog.workbench.navigate(key)
+                root.update()
+                visible.extend(widget for widget in
+                               (dialog.run_button, dialog.pcb_run_button, dialog.smt.run_button,
+                                dialog.report_buttons["pcb"]) if widget.winfo_viewable())
+            if sections != ["sources", "checks", "issues", "board", "report"]:
+                raise RuntimeError(f"顶部主导航不是五区：{sections}")
+            if not dialog._top_layout or dialog._classic_layout:
+                raise RuntimeError("打包程序未使用顶部工作区布局")
+            if COLORS["card"] != "#FFFFFF":
+                raise RuntimeError("打包程序主题不是白色 MPA 卡片")
+            if scopes != ["PCB + SMT", "仅 PCB", "仅 SMT"]:
+                raise RuntimeError(f"执行范围选项不正确：{scopes}")
+            if dialog.workbench.pages["checks"] is not dialog.overview:
+                raise RuntimeError("检查区没有复用唯一进度/结论页面")
+            if any(widget is not dialog.run_button for widget in visible):
+                raise RuntimeError("页内仍存在重复执行按钮")
+            if not dialog.run_button.winfo_viewable():
+                raise RuntimeError("顶部执行按钮不可见")
+            if hasattr(dialog, "settings_button") or hasattr(dialog, "settings_win") or dialog.win.cget("menu"):
+                raise RuntimeError("重复设置/工具按钮、弹窗或原生菜单仍存在")
+            if not hasattr(dialog, "stage_tree") or len(dialog.source_details.tabs()) != 3:
+                raise RuntimeError("0.0.1分区控件或执行明细表缺失")
+            import time
+            resized_views = []
+            for width, height in ((960, 640), (1440, 900), (1920, 1080)):
+                root.geometry(f"{width}x{height}+0+0")
+                for section in sections:
+                    dialog.workbench.navigate(section)
+                    deadline = time.monotonic() + .15
+                    while time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(.005)
+                    controls = [*dialog.workbench.buttons.values(), dialog.run_button, dialog.execution_scope_combo]
+                    if any(not widget.winfo_viewable() or widget.winfo_rootx() + widget.winfo_width() >
+                           root.winfo_rootx() + root.winfo_width() + 1 for widget in controls):
+                        raise RuntimeError(f"{width}x{height} {section} 顶部导航/执行控件超出窗口")
+                    if section == "sources" and height >= 900:
+                        card_bottom = dialog.conditions_card.winfo_rooty() + dialog.conditions_card.winfo_height()
+                        if card_bottom < dialog.workbench.winfo_rooty() + dialog.workbench.winfo_height() - 30:
+                            raise RuntimeError("数据源下半区未随窗口展开")
+                    if section == "checks" and height >= 900:
+                        table_bottom = dialog.stage_card.winfo_rooty() + dialog.stage_card.winfo_height()
+                        if table_bottom < dialog.workbench.winfo_rooty() + dialog.workbench.winfo_height() - 30:
+                            raise RuntimeError("检查阶段明细未随窗口展开")
+                    resized_views.append(f"{width}x{height}:{section}")
+            result.update(valid=True, sections=sections, execution_scope=scopes,
+                          visible_execution_controls=1, checks_share_overview=True,
+                          white_theme=True, top_layout=True, duplicate_settings_removed=True,
+                          elastic_stage_table=True, section_owned_source_controls=True,
+                          resized_views=resized_views)
+        except Exception as exc:  # noqa: BLE001 keep the real packaged failure
+            result["error"] = str(exc)
+        finally:
+            if dialog:
+                dialog._finish_close()
+            elif root:
+                root.destroy()
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    # Packaging diagnostic: bundled blank templates can be saved, and are not
+    # shipped as loose files beside the executable.
+    if "--check-templates" in argv:
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-templates")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-templates 需要指定验收 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False, "templates": {}}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.rule_templates import TEMPLATES, save_template
+            with tempfile.TemporaryDirectory(prefix="evan-template-check-") as folder:
+                for key, (name, _label) in TEMPLATES.items():
+                    target = Path(folder) / name
+                    save_template(key, target)
+                    data = target.read_bytes()
+                    text = data.decode("utf-8-sig")
+                    if name.endswith(".json"):
+                        json.loads(text)
+                    elif not text.lower().startswith("refdes,"):
+                        raise RuntimeError(f"BOM 属性模板表头不正确：{name}")
+                    result["templates"][key] = {"file": name, "bytes": len(data),
+                                                "sha256": hashlib.sha256(data).hexdigest()}
+            loose = [name for name in ("assembly_rules.json", "hole_process_rules.json",
+                                       "smt_bom_attributes.csv")
+                     if getattr(sys, "frozen", False) and (Path(sys.executable).parent / name).exists()]
+            if loose:
+                raise RuntimeError("模板仍被额外打包在程序目录：" + ", ".join(loose))
+            result.update(valid=True, external_template_files=loose)
+        except Exception as exc:  # noqa: BLE001 keep the real packaged failure
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
     if "--check-smt-board-ui" in argv:
         import json
         from pathlib import Path
@@ -251,7 +451,15 @@ def main(argv=None) -> int:
             result.update(check_packaged_gerber(output))
             if result["layers"] != 6 or not result["problem_locations"] or result["releasable"]:
                 raise RuntimeError("Gerber 发布验收结果不符合预期")
-            result.update(valid=True, gerber_default_tab=True, advanced_controls_hidden=True)
+            if not result["coverage_sheet"] or not result["coverage_total"] or not result["coverage_counts_match"] \
+                    or not result["coverage_judged_match"]:
+                raise RuntimeError("能力库覆盖台账与统计不一致：" + str({k: result[k] for k in
+                                        ("coverage_total", "coverage_unjudged", "coverage_counts_match", "coverage_judged_match")}))
+            if result["issue_pages"] != result["grouped_issues"] or result["grouped_issues"] > result["issues"]:
+                raise RuntimeError("问题点合并后链接页数与问题行数不一致："
+                                   + str((result["issues"], result["grouped_issues"], result["issue_pages"])))
+            result.update(valid=True, gerber_default_tab=True, advanced_controls_hidden=True,
+                          issue_grouping=True, coverage_ledger=True)
         except Exception as exc:  # noqa: BLE001 preserve real packaged errors
             result["error"] = str(exc)
         finally:

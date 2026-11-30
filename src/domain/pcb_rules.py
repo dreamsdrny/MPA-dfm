@@ -916,11 +916,13 @@ def analyze_design(design: dict, board_type: str = "rigid",
             "design": None, "capability": None, "unit": "",
             "status": "info",
             "message": (f"能力库共 {cov_stats['total']} 项: 本次已判定 "
-                        f"{cov_stats['covered'] + cov_stats['judged']} 项, "
+                        f"{cov_stats['covered'] + cov_stats['judged']} 项 "
+                        f"(引擎检查 {cov_stats['covered']} + 自动覆盖 {cov_stats['judged']}), "
                         f"缺数据 {cov_stats['missing']} 项, "
-                        f"未接入自动判定 {cov_stats['unmapped']} 项"),
-            "note": "已判定的项在上面各行; 缺数据/未接入的项逐条列在下方, 不当作通过",
+                        f"未接入自动判定 {cov_stats['unmapped']} 项; 逐项状态见报告「能力库覆盖」页"),
+            "note": "未判定项逐条列出状态与所需资料, 不当作通过; 已判定项不在此重复",
             "field": "", "source": "能力库",
+            "coverage_state": "覆盖清单",
         })
     except Exception as exc:  # noqa: BLE001  清单失败时记录原因并阻止放行
         cov_stats = {"error": str(exc)}

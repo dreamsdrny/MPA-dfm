@@ -149,9 +149,8 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                   num, to_mm) -> Tuple[List[dict], dict]:
     """返回 (补充的能力库覆盖行, 统计)。已判定的项不重复。"""
     leaves = _flatten(capability or {})
-    existing_fields = {it.get("field") for it in existing_items if it.get("field")}
-    existing_names = {it.get("item") for it in existing_items}
     rows: List[dict] = []
+    ledger: List[dict] = []
     judged = covered = missing = unmapped = 0
 
     for path, node in leaves:
@@ -169,8 +168,27 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                     "drill/min_laser_blind"):
             field, direction = None, None
 
-        if (field and field in existing_fields) or name in existing_names:
-            covered += 1
+        matches = [it for it in existing_items
+                   if (field and it.get("field") == field) or it.get("item") == name]
+        if matches:
+            decisions = [it for it in matches if num(it.get("design")) is not None
+                         and it.get("status") in ("pass", "fail", "warn_limit")]
+            decided = bool(decisions) and len(decisions) == len(matches)
+            source = (decisions or matches)[0]
+            state = "已由检查判定" if decided else "缺数据"
+            covered += int(decided)
+            missing += int(not decided)
+            from src.domain.inspection_state import check_key
+            ledger.append({"category": cat, "item": name, "capability": _raw_text(node),
+                           "state": state, "design": source.get("design"),
+                           "verdict": source.get("status") if decided else "review",
+                           "need": "" if decided else need,
+                           "phase": "checked" if decided else "unavailable", "origin": "engine",
+                           "check_key": check_key(field) if field else name,
+                           "path": path, "source": source.get("source") or "引擎检查"})
+            for item in matches:
+                item.setdefault("capability_paths", []).append(path)
+                item["coverage_state"] = state
             continue
 
         if field and direction:
@@ -193,6 +211,8 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                     "message": msg,
                     "note": "能力库自动覆盖项", "field": field,
                     "source": "能力库",
+                    "coverage_state": "已判定",
+                    "capability_path": path,
                 })
                 judged += 1
             else:
@@ -203,6 +223,8 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                     "message": f"缺数据: 能力 ≥{_raw_text(node)}; 需要 {need}",
                     "note": "能力库里有这一项, 这次没有设计值",
                     "field": field, "source": "能力库",
+                    "coverage_state": "缺数据",
+                    "capability_path": path,
                 })
                 missing += 1
         else:
@@ -213,11 +235,23 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                 "message": f"能力项 {_raw_text(node)}: 程序没有对应设计字段, 需 {need}",
                 "note": "能力库覆盖清单: 该项未接入自动判定",
                 "field": "", "source": "能力库",
+                "coverage_state": "未接入",
+                "capability_path": path,
             })
             unmapped += 1
+        # 补充行同时进台账，报告页可以一次看全“哪些判了、哪些没判”
+        last = rows[-1]
+        ledger.append({"category": cat, "item": name, "capability": _raw_text(node),
+                       "state": last["coverage_state"], "design": last.get("design"),
+                       "verdict": last.get("status") or "", "need": need,
+                       "origin": "coverage", "phase": "checked" if last.get("design") is not None else "unavailable",
+                       "check_key": field or name,
+                       "path": path, "source": last.get("source", "能力库"),
+                       "message": last.get("message", "")})
 
     stats = {"total": len(leaves), "covered": covered, "judged": judged,
-              "missing": missing, "unmapped": unmapped}
+              "missing": missing, "unmapped": unmapped,
+              "judged_total": covered + judged, "ledger": ledger}
     from src.domain.inspection_state import check_key
     for row in rows:
         row["check_key"] = check_key(row.get("field", "")) or row["item"]

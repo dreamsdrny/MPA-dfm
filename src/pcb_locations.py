@@ -107,6 +107,8 @@ def attach_locations(result, brd_path="", files=(), design_unit="", extra_dirs=(
     if result.get("rule_sha256") and capability_fingerprint(factory) != result["rule_sha256"]:
         raise ValueError("PCB 能力 YAML 在丝印位置检查期间发生变化，请重新分析")
     for position in position_checks:
+        from src.domain.finding_identity import tag_finding
+        tag_finding(position)
         rows.append(_point(dict(position, brd_unit=unit or "未知"), position, unit))
     if position_checks:
         # Object-level failures must affect the verdict, not merely the location tab.
@@ -126,6 +128,9 @@ def attach_locations(result, brd_path="", files=(), design_unit="", extra_dirs=(
                 "高" if failed else "中", description, measured=first["measured"], required=first["capability"],
                 unit="mm", layer=first.get("layer", ""), x=first["x_mm"], y=first["y_mm"],
                 count=len(points), note=first["note"]))
+            from src.domain.finding_identity import tag_finding
+            result["issues"][-1].update(field=first["field"],
+                member_ids=[tag_finding(dict(p))["finding_id"] for p in points])
         result["error_count"] = sum(i.get("status") == "fail" for i in result["items"])
         result["warning_count"] = sum(i.get("status") == "warn_limit" for i in result["items"])
         result["errors"] = [i.get("message", "") for i in result["items"] if i.get("status") == "fail"]
@@ -193,6 +198,9 @@ def attach_locations(result, brd_path="", files=(), design_unit="", extra_dirs=(
                          unit=issue.get("unit", ""), brd_unit=unit or "未知",
                          note="需对象级几何/DRC 数据，不能由板级约束确定坐标"))
     result["problem_locations"] = rows
+    from src.domain.finding_identity import tag_finding
+    for point in rows:
+        tag_finding(point)
     result["coordinate_unit"] = unit or "未知"
     result["coordinate_sources"] = inventory["sources"]
     result["coordinate_errors"] = inventory["errors"]
@@ -204,8 +212,9 @@ def attach_locations(result, brd_path="", files=(), design_unit="", extra_dirs=(
                                  "NC Drill/Placement 如使用辅助原点/镜像必须先确认与 BRD 一致。")
     # Fill the existing issue summary's mm fields with the first verified point.
     for issue in result.get("issues", []):
-        points = [row for row in rows if row["item"] == issue.get("rule") and "x_mm" in row]
+        from src.domain.pcb_issues import issue_locations
+        points = issue_locations(issue, rows)
         if points:
             issue.update(x=points[0]["x_mm"], y=points[0]["y_mm"], count=len(points),
-                         layer=points[0].get("layer", ""))
+                         member_ids=[point["finding_id"] for point in points])
     return result

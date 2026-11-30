@@ -29,13 +29,11 @@ def _rings(shape, tolerance, budget):
         nonlocal points
         if points >= budget:
             return None
-        step = max(1, int(tolerance * 40)) if tolerance else 1
-        kept = []
-        for index, (x, y) in enumerate(coordinates):
-            # 近似后仍按像素级抽稀，避免超大区域把界面渲染拖死。
-            if index % step and 0 < index < len(coordinates) - 1:
-                continue
-            kept.append((x, y))
+        # Topology-preserving simplify already removed redundant vertices.
+        # Index-striding it drops essential corners even on simple rectangles.
+        kept = [(x, y) for x, y in coordinates]
+        if points + len(kept) > budget:
+            return None
         points += len(kept)
         return kept
 

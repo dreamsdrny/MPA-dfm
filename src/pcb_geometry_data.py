@@ -43,11 +43,16 @@ def geometry_template(brd_path, drill_directory=""):
     drills = {}
     if directory and directory.is_dir():
         drills = {p.relative_to(directory).as_posix(): dict(plated=None, process=None,
-                  start_layer=None, end_layer=None, alignment_confirmed=False, nets={})
+                  start_layer=None, end_layer=None, alignment_confirmed=False, nets={},
+                  hole_attributes={})
                   for p in drill_files(directory)}
     return dict(schema_version=1, brd_sha256=file_sha256(brd_path),
                 geometry_options=dict(drill_directory=str(directory) if directory else "",
-                    drills=drills, limits=dict(npth_to_copper_mm=None, pad_to_mask_clearance_mm=None),
+                    drills=drills, hole_process_rules=dict(source="", large_hole_min_mm=None,
+                        large_hole_diameter_compensation_mm=None, inner_copper_min_mm=None,
+                        profile_copper_min_mm=None, overlap_policy=None, allow_stacked=None,
+                        stacked_connection_layers=[]),
+                    limits=dict(npth_to_copper_mm=None, pad_to_mask_clearance_mm=None),
                     copper_balance=dict(cell_mm=10, max_delta_percent=None),
                     object_rules=dict(pad_to_pad_mm=None, via_to_pad_mm=None, via_to_mask_mm=None,
                                       hole_to_unconnected_copper_mm=None, pad_to_mask_mm=None, paste_bridge=True),

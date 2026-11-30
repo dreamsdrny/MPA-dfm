@@ -230,8 +230,10 @@ def summarize_smt(result):
     items = result["items"]
     counts = {s: sum(it["status"] == s for it in items) for s in STATUSES}
     measured = counts["pass"] + counts["fail"] + counts["not_applicable"]
-    failed = [it for it in items if it["status"] == "fail"] + [it for it in result.get("bom_findings", []) + result.get("assembly_findings",[]) if it["status"] == "fail"]
-    risk = next((s for s in SEVERITIES if any(it["severity"] == s for it in failed)), None)
+    findings = [row for key in ("object_findings", "bom_findings", "assembly_findings", "supplement_findings")
+                for row in result.get(key, [])]
+    failed = [it for it in items + findings if it["status"] == "fail"]
+    risk = next((s for s in SEVERITIES if any(it.get("severity", "high") == s for it in failed)), None)
     pending = len(result.get("manual_requirements", []))
     verdict = ("不符合所选能力" if failed else
                "数据或能力不完整，需复核" if measured < len(items) or result.get("object_errors") or result.get("bom_findings") or

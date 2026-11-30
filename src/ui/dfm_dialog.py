@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from src.application.board_inputs import extract_brd_design
 from src.application.pcb_analysis import PCBAnalysisRequest, import_brd, run_pcb_analysis
-from src.application.overall_analysis import combined_summary
+from src.application.overall_analysis import combined_summary, has_inspection_gaps
 from src.application.reports import export_report
 from src.ui.dfm_params import ParamPanel
 from src.ui.dfm_results import ResultPanel
@@ -19,11 +19,14 @@ from src.ui.tasks import TaskRunner
 from src.application.cad_tools import AllegroSession, discover_editor, arrange_editor, point_mm
 from src.ui.responsive import FlowBar, wrap_label
 from src.ui.progress_matrix import ProgressMatrix
+from src.ui.workspace_pages import WorkspacePages
+from src.ui.source_bundle_controls import SourceBundleControls
+from src.ui.brd_auto_flow import BRDAutoFlow
 from src.application.board_inputs import (brd_signature, canonical_brd_path,
                               require_brd_signature, validate_brd_info)
 
 
-class DFMDialog:
+class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
     """设计参数 -> 板厂制程能力比对 (支持红版/四会)。
 
     PCB 使用已导入 BRD 或 Gerber；SMT 仍要求当前 BRD；路径文字不等于已导入。
@@ -34,9 +37,14 @@ class DFMDialog:
     免得拿假数据算出 PASS。
     """
 
-    def __init__(self, master, brd_path: str = "", standalone: bool = False):
+    def __init__(self, master, brd_path: str = "", standalone: bool = False, *, auto_process_brd=True):
+        self.auto_process_brd = bool(auto_process_brd)
+        self._brd_auto_job = None
         from src.ui.prefs import load_prefs
         prefs = load_prefs()
+        self._layout_mode = prefs.get("ui_layout", "top")
+        self._classic_layout = self._layout_mode == "classic"
+        self._top_layout = self._layout_mode not in ("classic", "sidebar")
         self._ui_poll_id = None
         self.brd_info = None
         self.last_result = None
@@ -82,7 +90,8 @@ class DFMDialog:
         self.win = master if standalone else tk.Toplevel(master)
         self._show_when_ready = self.win.state() != "withdrawn"
         self.win.withdraw()
-        set_color_mode(prefs.get("ui_theme", "light"))
+        initial_theme = "light" if self._classic_layout or self._top_layout else prefs.get("ui_theme", "dark")
+        set_color_mode(initial_theme)
         i18n.LANGUAGE = prefs.get("ui_language", "zh")
         self.win.title("Evan MPA-DFM - PCB / SMT 制造能力分析")
         width = min(1440, max(960, self.win.winfo_screenwidth() - 48))
@@ -101,7 +110,7 @@ class DFMDialog:
         self.coordinate_dir = tk.StringVar()
         self.report_format = tk.StringVar(value=".xlsx")
         self.language = tk.StringVar(value="English" if i18n.LANGUAGE == "en" else "中文")
-        self.color_mode = tk.StringVar(value="Dark" if prefs.get("ui_theme") == "dark" else "Light")
+        self.color_mode = tk.StringVar(value="Dark" if initial_theme == "dark" else "Light")
         self.hide_low_priority = tk.BooleanVar(value=False)
         self.output_pcb_report = tk.BooleanVar(value=True)
         self.gerber_dir = tk.StringVar()
@@ -130,6 +139,9 @@ class DFMDialog:
         self._build_coordinate_bar()
         self.tasks = TaskRunner(self.win, self._tasks_changed)
         self._build_body()
+        if self._top_layout:
+            from src.ui.compact_workspace import refresh_details
+            self.progress_note.trace_add("write", lambda *_: refresh_details(self))
         self.output_pcb_report.trace_add("write", lambda *_: self._tasks_changed(tuple(self.tasks.pending)))
         self._tasks_changed(())
         self._apply_language()
@@ -159,19 +171,22 @@ class DFMDialog:
 
     # ------------------------------------------------------------ 组装
     def _build_header(self):
-        hdr = tk.Frame(self.content, bg=COLORS["header"])
-        hdr.pack(fill=tk.X)
-
-        title_box = tk.Frame(hdr, bg=COLORS["header"])
-        title_box.pack(side=tk.LEFT, padx=16, pady=8)
-        tk.Label(title_box, text="Evan · MPA-DFM", bg=COLORS["header"],
-                 fg=COLORS["header_text"], font=self._fonts["section"]).pack(anchor=tk.W)
-        tk.Label(title_box,text="MANUFACTURING VERIFICATION WORKSPACE",bg=COLORS["header"],
-                 fg=COLORS["header_muted"],font=self._fonts["small"]).pack(anchor=tk.W,pady=(2,0))
-        from src.application.version import BUILD_ID
-        tk.Label(hdr, text=BUILD_ID, bg=COLORS["header"], fg=COLORS["header_muted"],
-                 font=self._fonts["subtitle"]).pack(side=tk.RIGHT, padx=18)
-
+        if self._top_layout:
+            from src.ui.top_workspace import build_top_shell
+            build_top_shell(self)
+        elif self._classic_layout:
+            from src.ui.classic_workspace import build_classic_shell
+            build_classic_shell(self)
+        else:
+            from src.ui.workspace import build_shell
+            build_shell(self)
+        if self._top_layout:
+            # The five sections own navigation. No duplicate native Tools/Help
+            # menu, global settings button, or catch-all settings window.
+            self._menus = []
+            self.win.configure(menu="")
+            self.win.bind("<F1>", lambda _event: self._show_help(), add="+")
+            return
         menubar = tk.Menu(self.win)
         self.menubar = menubar
         file_menu = tk.Menu(menubar, tearoff=0)
@@ -189,39 +204,79 @@ class DFMDialog:
                        (menubar, 2, "帮助")]
         self.win.configure(menu=menubar)
 
-        btns = ttk.Frame(self.content, padding=(12, 10))
-        btns.pack(fill=tk.X)
-        self.action_bar = btns
-        source_actions = ttk.Menubutton(btns, text="导入资料")
-        source_menu = tk.Menu(source_actions, tearoff=0)
-        source_menu.add_command(label="导入 PCB 文件 / 压缩包…", command=self._import_pcb_file)
-        source_menu.add_command(label="导入 Gerber 目录…", command=self._import_gerber_folder)
-        source_menu.add_command(label="导入 ODB++（查看器 + SMT 协同）…", command=lambda: self._import_viewer("odb"))
-        source_actions.configure(menu=source_menu)
-        source_actions.pack(side=tk.LEFT, padx=(0, 12))
-        self.import_menu = source_menu
-        self._menus.extend(((source_menu, 0, "导入 PCB 文件 / 压缩包…"),
-                            (source_menu, 1, "导入 Gerber 目录…"),
-                            (source_menu, 2, "导入 ODB++（查看器 + SMT 协同）…")))
-        # Keep one import control rather than parallel file and folder buttons.
-        self.import_gerber_button = source_actions
-        ttk.Separator(btns, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=7)
-        self.run_button = ttk.Button(btns, text="整体分析 · PCB + SMT", style="Primary.TButton",
-                                     command=lambda: self._run(overall=True))
-        self.run_button.pack(side=tk.LEFT, padx=(0, 7))
-        ttk.Separator(btns, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=7)
+
+    def _page_changed(self, key, title, subtitle):
+        self.page_title.set(i18n.translate(title))
+        self.page_subtitle.set(i18n.translate(subtitle))
+        if hasattr(self, "tasks") and hasattr(self, "smt"):
+            self._tasks_changed(tuple(self.tasks.pending))
+
+    def _toggle_theme(self):
+        self.color_mode.set("Light" if self.color_mode.get() == "Dark" else "Dark")
+        self._apply_color_mode()
+
+    def _execute_selected_scope(self, _event=None):
+        """The one visible analysis action; routing never follows the page."""
+        if not self._check_license_expiry():
+            return
+        if not self._top_layout:
+            return self._run(overall=True)
+        from src.ui.top_workspace import SCOPES
+        scope = SCOPES.get(self.execution_scope.get())
+        if scope is None:
+            self.status_var.set("请选择有效执行范围")
+            return
+        self._refresh_action_states()
+        if self.run_button.instate(("disabled",)):
+            self.status_var.set(self.smt.availability_var.get() if scope == "smt" else
+                                "当前资料未就绪或任务正在运行；请在数据源页核对")
+            return
+        self.workbench.navigate("checks")
+        if scope == "smt":
+            self.smt.run()
+        else:
+            self._run(overall=scope == "overall")
+
+    def _refresh_execution_control(self):
+        if not self._top_layout or not hasattr(self, "smt"):
+            return
+        from src.ui.top_workspace import SCOPES
+        scope = SCOPES.get(self.execution_scope.get())
+        busy = self._pcb_inputs_busy() or any(key in self.tasks.pending for key in
+            ("pcb-analysis", "gerber-analysis", "smt-analysis", "smt-profile", "smt-bom-import", "gerber-export"))
+        pcb_ready = (self.gerber_panel.ready and (self.gerber_panel.source_kind == "odb" or self.pcb_gerber_source.get().strip() == self.gerber_panel.source.get())
+                     if self._gerber_active() else not self._brd_block_reason())
+        ready = (not self._brd_block_reason() and bool(self.smt.doc)) if scope == "smt" else pcb_ready if scope in ("pcb", "overall") else False
+        label = {"overall":"整体分析 · PCB + SMT", "pcb":"执行 PCB 分析", "smt":"仅分析 SMT"}.get(scope, "请选择执行范围")
+        self.run_button.configure(text=i18n.translate(label), state=tk.NORMAL if ready and not busy else tk.DISABLED)
 
     def _show_help(self):
         messagebox.showinfo("MPA-DFM 使用提示",
             "导入资料 → 选择 PCB 板厂与 SMT 供应商/产线 → 整体分析 → 评审问题与覆盖缺口 → 选择格式导出分析报告。\n\n"
-            "PCB 页可以单独执行 PCB 分析。SMT 页选择立景/同兴达，补充资料按钮展开 BOM/ODB/STP 等输入。\n"
+            + ("在顶部选择 PCB + SMT / 仅 PCB / 仅 SMT，通过同一个执行按钮或 F5 执行。\n"
+               "「检查 → SMT 条件与明细」选择立景/同兴达；补充资料展开 BOM/ODB/STP 等输入。\n" if self._top_layout else
+               "PCB 页可以单独执行 PCB 分析。SMT 页选择立景/同兴达，补充资料按钮展开 BOM/ODB/STP 等输入。\n") +
             "独立 Gerber 缺少 BRD 时 SMT 未执行，不视为整体放行。",
             parent=self.win)
 
     def _show_tools(self, page=0):
+        if self._top_layout:
+            if page == 0:
+                self.workbench.navigate("report")
+            elif page in (1, 2):
+                self.workbench.navigate("sources")
+                self.source_details.select(self.cad_options if page == 1 else self.geometry_options)
+            else:
+                self.workbench.navigate("board")
+                self._toggle_location_options(show=True)
+            return
         if not self._advanced_visible:
             self._toggle_advanced()
         self.tools_notebook.select(page)
+
+    def _open_rule_templates(self):
+        from src.ui.rule_templates_dialog import open_rule_templates
+        open_rule_templates(self.win)
 
     def _save_ui_preferences(self):
         from src.ui.prefs import load_prefs, save_prefs
@@ -253,6 +308,7 @@ class DFMDialog:
                 pass
         self.import_gerber_button.configure(text=i18n.translate("导入资料"))
         self.run_button.configure(text=i18n.translate("整体分析 · PCB + SMT"))
+        self._refresh_execution_control()
 
     def _apply_color_mode(self):
         old = set_color_mode("dark" if self.color_mode.get() == "Dark" else "light")
@@ -267,6 +323,8 @@ class DFMDialog:
     def _refresh_ui_labels(self):
         self._ui_poll_id = None
         if not self._alive:
+            return
+        if not self._check_license_expiry():
             return
         while True:
             try:
@@ -298,11 +356,9 @@ class DFMDialog:
 
     def _build_report_bar(self):
         self.report_buttons = {}
-        self.analysis_export_button = ttk.Button(self.action_bar, text="导出分析报告…", style="Secondary.TButton",
-                                 command=self._export_analysis)
-        self.analysis_export_button.pack(side=tk.LEFT, padx=6)
-        status = ttk.Frame(self.win, padding=(12, 4))
-        status.pack(side=tk.BOTTOM, fill=tk.X)
+        # Retained as an API for diagnostics; the footer is a single status line,
+        # not a second progress dashboard duplicating the overview.
+        status = ttk.Frame(self.win)
         self.progress = ttk.Progressbar(status, mode="indeterminate", length=100,
                                         style="Idle.Horizontal.TProgressbar")
         self.progress.pack(side=tk.RIGHT)
@@ -343,6 +399,17 @@ class DFMDialog:
             done,lambda error:messagebox.showerror("报告预览",error,parent=self.win))
 
     def _build_coordinate_bar(self):
+        if self._top_layout:
+            # Hidden compatibility actions for existing diagnostics/controllers;
+            # visible controls live once, in their owning section.
+            self._advanced_visible = False
+            self.advanced_frame = ttk.Frame(self.win)
+            self.preview_report_button = ttk.Button(self.advanced_frame, command=self._preview_report)
+            self.odb_preview_button = ttk.Button(self.advanced_frame, command=lambda: self._preview_gerber("odb_preview"))
+            self.trace_filter_button = ttk.Button(self.advanced_frame, text="走线查找 / 原生高亮", command=self._open_trace_filter)
+            self.editor_export_button = ttk.Button(self.advanced_frame, text="打开 BRD", command=self._open_export_editor)
+            self.open_brd_button = self.editor_export_button
+            return
         self.settings_win = tk.Toplevel(self.win)
         self.settings_win.withdraw()
         self.settings_win.title("更多工具 / 设置")
@@ -434,6 +501,9 @@ class DFMDialog:
         wrap_label(editor_label, editor)
 
     def _toggle_advanced(self):
+        if self._top_layout:
+            self._show_tools(1)
+            return
         self._advanced_visible = not self._advanced_visible
         if self._advanced_visible:
             self.advanced_frame.pack(fill=tk.BOTH, expand=True)
@@ -444,6 +514,8 @@ class DFMDialog:
             self._hide_settings()
 
     def _hide_settings(self):
+        if self._top_layout:
+            return
         self._advanced_visible = False
         self.settings_win.withdraw()
         self.advanced_frame.pack_forget()
@@ -464,7 +536,11 @@ class DFMDialog:
             self.brd_path.set(path)
             self._load_from_brd()
         else:
-            self._load_gerber_source(path)
+            from src.application.source_bundle import is_odb_source
+            if is_odb_source(path):
+                self._load_odb_source(path)
+            else:
+                self._load_gerber_source(path)
 
     def _load_gerber_source(self, path):
         if self._pcb_inputs_busy():
@@ -472,12 +548,8 @@ class DFMDialog:
             return
         self.workbench.select(self.brd_body)
         if self.brd_path.get().strip():
-            # BRD + existing Gerber uses the BRD-bound workflow. Keep both sources.
-            from pathlib import Path
-            if not Path(path).is_dir():
-                messagebox.showinfo("BRD 配套 Gerber", "BRD 已导入。请选择同版本 Gerber 目录；"
-                    "若需独立分析文件/压缩包，请先点击「清空资料」。", parent=self.win)
-                return
+            # Explicit manufacturing file/directory/archive remains a separate
+            # source, not silently substituted for or aligned with the BRD.
             self.auto_manufacturing.set(False)
             self.auto_gerber.set(False)
             self.gerber_dir.set(path)
@@ -491,14 +563,17 @@ class DFMDialog:
         self.gerber_panel.source.set("")
         self.pcb_gerber_source.set("")
         self.gerber_dir.set("")
+        self.odb_path.set("")
+        self._odb_info = None
+        self.smt.bom_path.set("")
         self.params.reset_design()
         self.results.clear()
         self.status_var.set("资料已清空，请导入 BRD 或 Gerber")
         self._refresh_source_display()
 
     def _pcb_inputs_busy(self):
-        return self._loading or self._editor_analysis_request is not None or any(key in self.tasks.pending for key in
-            ("brd-import", "gerber-import", "gerber-analysis", "pcb-analysis", "gerber-export"))
+        return self._loading or self._brd_auto_job is not None or self._editor_analysis_request is not None or any(key in self.tasks.pending for key in
+            ("brd-import", "gerber-import", "gerber-analysis", "pcb-analysis", "gerber-export", "source-odb-import", "smt-bom-import"))
 
     def _import_gerber_file(self):
         self._import_pcb_file()
@@ -511,6 +586,12 @@ class DFMDialog:
     def _gerber_state_changed(self):
         if hasattr(self, "smt"):
             if self._gerber_active():
+                if self.last_result is not self.gerber_panel.last_result:
+                    self._clear_analysis_layout()
+                    for state in getattr(self,"viewer_models",{}).values():
+                        if state.get("analysis_bound"):
+                            state["loaded"] = None
+                            state["status"].set("分析快照变化，旧问题底图失效")
                 self.last_result = self.gerber_panel.last_result
                 self._pcb_state = self.gerber_panel.state
                 self.status_var.set(self.gerber_panel.status.get())
@@ -518,7 +599,7 @@ class DFMDialog:
                     self._progress_start("gerber")
                 elif self.gerber_panel.state == "complete":
                     self._progress_stage("gerber_analysis")
-                    self._progress_finish("partial" if (self.gerber_panel.last_result or {}).get("geometry_coverage")
+                    self._progress_finish("partial" if has_inspection_gaps(self.gerber_panel.last_result)
                                          else "complete")
                 elif self.gerber_panel.state == "error":
                     self._progress_finish("error")
@@ -610,10 +691,10 @@ class DFMDialog:
         """优先用内置查看器绘制；浏览器 HTML 仍供报告使用，不再承担放大绘制。"""
         kind = "odb" if key == "odb_preview" else "gerber"
         if not self._gerber_active() and (self.last_result or {}).get(key):
-            self._open_viewer(kind)
+            self._open_viewer(kind, analysis=True)
             return
         if self._gerber_active():
-            self.gerber_panel.preview()
+            self._open_viewer(kind, analysis=True)
             return
         path = (self.last_result or {}).get(key)
         if path and os.path.isfile(path):
@@ -640,7 +721,9 @@ class DFMDialog:
         self._component_coordinates = coordinates
         self._component_brd_path = os.path.normcase(os.path.abspath(self.brd_path.get().strip()))
         self.results.show_components(coordinates, "COMP_XY 器件原点；丝印需另外的图形导出")
-        self.results.nb.select(2)
+        if self._top_layout:
+            self.workbench.navigate("issues")
+        self.results.nb.select(self.results.component_tab)
         self.editor_status.set(f"已导入 COMP_XY：{len(coordinates)} 个器件坐标")
         if self.brd_path.get().strip() and not self._loading and "pcb-analysis" not in self.tasks.pending:
             self._run()
@@ -701,7 +784,10 @@ class DFMDialog:
         gerber_active = self._gerber_active()
         importing = self._pcb_inputs_busy()
         self.import_gerber_button.configure(state=tk.DISABLED if importing else tk.NORMAL)
-        gerber_ready = (self.gerber_panel.ready and self.pcb_gerber_source.get().strip() == self.gerber_panel.source.get()
+        if hasattr(self, "bom_import_button"):
+            self.bom_import_button.configure(state=tk.DISABLED if importing or "smt-analysis" in pending else tk.NORMAL)
+            self.odb_import_button.configure(state=tk.DISABLED if importing else tk.NORMAL)
+        gerber_ready = (self.gerber_panel.ready and (self.gerber_panel.source_kind == "odb" or self.pcb_gerber_source.get().strip() == self.gerber_panel.source.get())
                         if gerber_active else False)
         self.run_button.configure(text=i18n.translate("整体分析 · PCB + SMT"),
                                     state=tk.NORMAL if not importing and (gerber_ready if gerber_active else ready) else tk.DISABLED)
@@ -723,10 +809,10 @@ class DFMDialog:
         self.analysis_export_button.configure(state=tk.NORMAL if (self.last_result or self.smt.last_result) and not analysis_busy and "report-export" not in pending else tk.DISABLED)
         for kind, state in getattr(self, "viewer_models", {}).items():
             # 查看按钮只在资料可读时放开；读取中/无本轮结果都保持禁用，避免点了没反应。
-            ready = bool(state["loaded"]) or bool(self.last_result)
+            view_ready = bool(state["loaded"]) or bool(self.last_result)
             for button in state["buttons"]:
                 if button.winfo_exists():
-                    button.configure(state=tk.NORMAL if ready and not state["pending"]
+                    button.configure(state=tk.NORMAL if view_ready and not state["pending"]
                                      and "viewer-" + kind not in pending
                                      and "viewer-live-" + kind not in pending else tk.DISABLED)
         self.preview_report_button.configure(state=tk.NORMAL if (gerber_active and self.gerber_panel.last_result or
@@ -746,11 +832,18 @@ class DFMDialog:
         self.board_state_var.set((f"BRD 已导入 · {os.path.basename(self._loaded_path)} · 可执行分析"
                                   if ready else f"分析已禁用 · {reason}"))
         if gerber_active:
-            self.board_state_var.set(f"Gerber 已导入 · {os.path.basename(self.gerber_panel.source.get())} · 可执行 PCB 分析"
-                                     if self.gerber_panel.info else "请导入 BRD 或 Gerber · 共用下方参数和结果")
+            label = "ODB++" if self.gerber_panel.source_kind == "odb" else "Gerber"
+            self.board_state_var.set(f"{label} 已导入 · {os.path.basename(self.gerber_panel.source.get())} · 可执行 PCB 分析"
+                                     if self.gerber_panel.info else "请导入 BRD / Gerber / ODB++ · 共用参数与结果")
             self.workflow_state_label.configure(foreground=COLORS["success"] if self.gerber_panel.info else COLORS["muted"])
         self._refresh_source_display()
         self._refresh_overview()
+        self._refresh_workspace_context()
+        self._refresh_bom_results()
+        self._refresh_execution_control()
+        if self._top_layout:
+            from src.ui.compact_workspace import refresh_details
+            refresh_details(self)
         text = self.board_state_var.get()
         if len(text) > 110:
             self.board_state_var.set(text[:107] + "…")
@@ -788,51 +881,51 @@ class DFMDialog:
                     self.gerber_panel.state, "就绪" if self.gerber_panel.info else "等待导入 Gerber"))
 
     def _build_body(self):
-        self.workbench = ttk.Notebook(self.content)
-        self.workbench.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
-        self.overview = ttk.Frame(self.workbench, padding=22)
-        self.workbench.add(self.overview,text="项目总览")
+        self.overview = self.checks_page if self._top_layout else ttk.Frame(self.workbench, padding=4)
+        self.workbench.add_page(self.overview, "home", "项目总览", "同一批资料 · 同一轮结果 · 未知不放行", "工作台", "⌂")
         self._build_overview()
-        body = ttk.Frame(self.workbench, style="TFrame", padding=(16, 14, 16, 12))
-        self.brd_body = body
-        self.workbench.add(body, text="PCB 分析 · BRD / Gerber")
-        body.columnconfigure(0, weight=0, minsize=390)
-        body.columnconfigure(1, weight=1, minsize=300)
-        body.rowconfigure(1, weight=1)
-        pcb_actions=ttk.Frame(body);pcb_actions.grid(row=0,column=0,columnspan=2,sticky="ew",pady=(0,12))
-        ttk.Label(pcb_actions,text="PCB · 制造分析",style="Section.TLabel").pack(side=tk.LEFT,padx=(0,20))
-        self.pcb_run_button=ttk.Button(pcb_actions,text="执行 PCB 分析",command=self._run)
-        self.pcb_run_button.pack(side=tk.LEFT,padx=6)
-        self.report_buttons["pcb"]=ttk.Button(pcb_actions,text="导出 PCB 报告…",command=lambda:self._export("pcb"))
-        self.report_buttons["pcb"].pack(side=tk.LEFT,padx=6)
-        self.gerber_view_button=ttk.Button(pcb_actions,text="Gerber 预览",command=self._preview_gerber)
-        self.gerber_view_button.pack(side=tk.LEFT,padx=6)
-
-        left_card = Card(body, "分析设置", "选择资料后执行分析；缺少证据的项目会标为待复核")
-        left_card.configure(width=400)
-        left_card.pack_propagate(False)
-        left_card.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
-        right_card = Card(body, "分析结果", "")
-        right_card.pack_propagate(False)
-        right_card.grid(row=1, column=1, sticky="nsew")
-
-        sources = ttk.Frame(left_card.content, style="Card.TFrame")
-        sources.pack(fill=tk.X, pady=(0, 8))
+        self.workbench.add_page(self.data_page, "sources", "数据源", "BRD 为主资料；Gerber 可独立分析，ODB++ 先核对再采用", symbol="▣")
+        self.brd_body = self.data_page  # legacy source navigation target
+        from src.ui.responsive import scroll_workbench
+        data = scroll_workbench(self.classic_source_host if self._classic_layout else self.data_page,
+                                minimum=330 if self._classic_layout else 820 if self._top_layout else 760)
+        self.source_scroll = data
+        source_card = Card(data, "① 数据源", "" if self._top_layout else "路径可粘贴后按 Enter 读取；仅查看资料不会悄悄进入判定。",
+                           padding=10 if self._top_layout else 14)
+        source_card.pack(fill=tk.X, pady=(0, 12))
+        sources = source_card.content
         source_head = ttk.Frame(sources, style="Card.TFrame")
-        source_head.pack(fill=tk.X)
+        if not self._top_layout:
+            source_head.pack(fill=tk.X)
         ttk.Label(source_head, text="资料与状态", style="FieldLabel.TLabel").pack(side=tk.LEFT)
-        self.board_state_label = ttk.Label(sources, textvariable=self.board_state_var,
+        self.board_state_label = ttk.Label(sources, textvariable=self.board_state_var, style="CardHint.TLabel",
                                            foreground=COLORS["warn"], wraplength=330, justify=tk.LEFT)
         self.board_state_label.pack(fill=tk.X, pady=(4, 2))
         self.workflow_state_label = self.board_state_label
         self.source_path_var = tk.StringVar(value="尚未导入资料")
         self.source_path_label = ttk.Label(sources, textvariable=self.source_path_var,
                                            style="CardHint.TLabel", wraplength=360, justify=tk.LEFT)
-        self.source_path_label.pack(fill=tk.X, pady=(2, 2))
-        self.clear_source_button = ttk.Button(sources, text="清空资料", command=self._clear_pcb_inputs)
-        self.clear_source_button.pack(anchor=tk.E, pady=(2, 2))
-        self.params = ParamPanel(left_card.content, self._browse_brd, self._load_from_brd,
-                                  font_bold=self._fonts["ui_bold"], unified=True)
+        # Full paths are editable below; do not repeat the same path in a label.
+        lower = ttk.Frame(data)
+        lower.pack(fill=tk.BOTH, expand=True)
+        lower.columnconfigure(0, weight=3)
+        lower.columnconfigure(1, weight=0 if self._classic_layout else 2)
+        if self._top_layout:
+            lower.columnconfigure(0, minsize=410)
+            lower.columnconfigure(1, minsize=360)
+            lower.rowconfigure(0, weight=1)
+        conditions = Card(lower, "② 板厂与工艺条件", "" if self._top_layout else "能力选择和人工补充只维护一份，不使用示例值放行。", height=300 if self._top_layout else 430)
+        self.conditions_card = conditions
+        conditions.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        conditions.pack_propagate(False)
+        environment = Card(lower, "③ 资料核对与环境", "自动提取使用后台 extracta，不启动 PCB Editor。")
+        self.environment_card = environment
+        environment.grid(row=1 if self._classic_layout else 0, column=0 if self._classic_layout else 1, sticky="nsew")
+        if self._top_layout:
+            environment.configure(height=300)
+            environment.pack_propagate(False)
+        self.params = ParamPanel(conditions.content, self._browse_brd, self._load_from_brd,
+                                   font_bold=self._fonts["ui_bold"], unified=True)
         self.pcb_gerber_source = tk.StringVar()
         self.source_inputs = ttk.Frame(sources, style="Card.TFrame")
         self.source_inputs.pack(fill=tk.X, pady=(5, 0))
@@ -849,11 +942,47 @@ class DFMDialog:
         self.gerber_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 5))
         self.gerber_path_entry.bind("<Return>", lambda _event: self._load_gerber_source(
             self.pcb_gerber_source.get().strip()))
-        ttk.Label(sources, text="路径可粘贴后按 Enter 读取；也可从上方「导入资料」选择。",
-                  style="CardHint.TLabel", wraplength=360, justify=tk.LEFT).pack(fill=tk.X, pady=(3, 0))
+        source_actions = ttk.Frame(sources, style="Card.TFrame")
+        source_actions.pack(fill=tk.X, pady=(10, 0))
+        self.source_action_host = source_actions
+        from src.ui.workspace import source_menu
+        source_menu(self).pack(side=tk.LEFT)
+        self.clear_source_button = ttk.Button(source_actions, text="清空资料", command=self._clear_pcb_inputs)
+        self.clear_source_button.pack(side=tk.LEFT, padx=8)
+        self.template_button = ttk.Button(source_actions, text="模板…", command=self._open_rule_templates)
+        self.template_button.pack(side=tk.LEFT)
+        self._build_brd_auto_status(sources)
         self.params.pack(fill=tk.BOTH, expand=True)
+        hints = ("BRD：设计主资料与约束 / 叠构", "Gerber：同版本制造几何；可独立检查", "ODB++：位号 / 网络对象，未对齐不定位", "缺数据、部分检查均不能全板放行")
+        for text in (() if self._top_layout else hints):
+            ttk.Label(environment.content, text=text, style="CardHint.TLabel", wraplength=340).pack(anchor=tk.W, pady=7)
+        if self._top_layout:
+            from src.ui.compact_workspace import build_source_details
+            build_source_details(self, environment.content)
+        else:
+            ttk.Button(environment.content, text="CAD / 导出器设置…", command=lambda: self._show_tools(1)).pack(anchor=tk.W, pady=10)
+            self._build_viewer_sources(environment.content)
 
-        self.results = ResultPanel(right_card.content,
+        self.workbench.add_page(self.checks_page, "checks", "检查与执行", "顶部统一执行；本页查看真实阶段与检查条件", symbol="▷")
+        if self._top_layout:
+            # Compatibility action state only; no second execution widget in
+            # the page layout. Legacy callers can still invoke _run directly.
+            self.pcb_run_button = ttk.Button(self.checks_page, text="执行 PCB 分析", command=self._run)
+        else:
+            execution = Card(self.checks_page, "本轮检查计划", "顶部执行整体分析；以下仅作单项 PCB 调试，SMT 单项入口在 SMT 页。")
+            execution.pack(fill=tk.X)
+            self.pcb_run_button = ttk.Button(execution.content, text="执行 PCB 分析", command=self._run)
+            self.pcb_run_button.pack(anchor=tk.W, pady=6)
+            ttk.Label(execution.content, textvariable=self.progress_note, style="CardHint.TLabel", wraplength=800).pack(anchor=tk.W, pady=10)
+            for text in ("01 读取本轮资料 / 校验版本", "02 获取实际制造几何 / 逐项规则检查", "03 同一快照执行 SMT 装配与资料核对", "04 汇总结论 / 保留覆盖缺口"):
+                ttk.Label(execution.content, text=text, style="Card.TLabel").pack(anchor=tk.W, pady=10)
+        body = ttk.Frame(self.classic_result_host if self._classic_layout else self.workbench, padding=6)
+        self.issues_page = body
+        self.workbench.add_page(body, "issues", "问题清单", "制程比对 / 坐标 / 器件 / 覆盖缺口；双击交叉定位", symbol="≡")
+        if self._classic_layout:
+            body.pack(fill=tk.BOTH, expand=True)
+            ttk.Label(body, text="分析结果 · 原始不符合项 / 实测 / 要求", style="PageTitle.TLabel").pack(anchor=tk.W, pady=(0, 12))
+        self.results = ResultPanel(body,
                                     on_open_point=self._open_problem_point,
                                     on_point_selected=self._sync_problem_point)
         self.results.pack(fill=tk.BOTH, expand=True)
@@ -865,7 +994,8 @@ class DFMDialog:
                                      self.gerber_panel.geometry_data.set(self.geometry_data.get()))
         self.pcb_gerber_source.trace_add("write", self._gerber_path_edited)
         self.gerber_panel.source.trace_add("write", lambda *_:
-                                          self.pcb_gerber_source.set(self.gerber_panel.source.get()))
+                                          self.pcb_gerber_source.set(self.gerber_panel.source.get())
+                                          if self.gerber_panel.source_kind == "gerber" else None)
         self.gerber_dir.trace_add("write", lambda *_:
                                  self.pcb_gerber_source.set(self.gerber_dir.get()) if self.brd_path.get().strip() else None)
 
@@ -883,13 +1013,28 @@ class DFMDialog:
         self.smt = SMTPanel(self.workbench, self._smt_design, self.tasks,
                              on_export=lambda: self._export("smt"), on_locate=self._open_problem_point,
                              get_gerber=lambda: self.gerber_dir.get().strip(),
-                             get_block_reason=self._brd_block_reason,
+                              get_block_reason=self._brd_block_reason,
+                              embedded=self._top_layout,
                              on_result_changed=self._refresh_action_states, get_pcb_result=lambda: self.last_result,
-                             on_stage=lambda name: self._manufacturing_stage_queue.put((self._input_revision, name)))
-        self.workbench.add(self.smt, text="SMT 分析 · 供应商 / 产线")
+                              on_stage=lambda name: self._manufacturing_stage_queue.put((self._input_revision, name)))
+        self._build_bundle_controls()
+        self.workbench.add_page(self.layout_page, "board", "版图定位", "图层显隐 / 问题定位 / 滚轮缩放；显示图不作量测", symbol="◇")
+        self._build_layout_page()
+        self.workbench.add_page(self.smt, "smt", "SMT 装配", "供应商 / 产线 / 装配补充；复用本轮 BRD 数据", symbol="▦")
+        self.workbench.add_page(self.rules_page, "rules", "规则库", "能力文件与来源可追溯；未接入能力不假定满足", "规则", "☷")
+        self._build_rules_page()
         from src.ui.impedance_panel import ImpedancePanel
         self.impedance_panel = ImpedancePanel(self.workbench, self._trace_board, self._resolve_editor)
-        self.workbench.add(self.impedance_panel, text="Allegro 走线查找 / 高亮")
+        self.workbench.add_page(self.impedance_panel, "traces", "走线查找 / 高亮", "显式连接 Allegro 进行原生查找与定位", symbol="⌁")
+        self.workbench.add_page(self.report_page, "report", "报告导出", "只导出当前已验证快照；执行成功不等于板级放行", "输出", "▤")
+        self.report_buttons["pcb"] = ttk.Button(self.report_page, text="导出 PCB 报告", command=lambda: self._export("pcb"))
+        # Legacy button state remains accessible without a duplicate export UI.
+        self.gerber_view_button = ttk.Button(self.report_page, text="Gerber 预览", command=self._preview_gerber)
+        self._build_report_page()
+        if not self._classic_layout and not self._top_layout:
+            ttk.Label(self.nav_host, text="系统", style="NavSection.TLabel").pack(fill=tk.X, padx=18, pady=(12, 3))
+            self.settings_button = ttk.Button(self.nav_host, text="⚙   设置", style="Nav.TButton", command=self._show_tools)
+            self.settings_button.pack(fill=tk.X, padx=10)
         self.smt.detail.configure(bg=COLORS["card"], fg=COLORS["text"], insertbackground=COLORS["text"])
         for var in list(self.entries.values()) + [self.params.factory, self.params.level,
                     self.params.board_type, self.params.copper_um, self.params.surface_finish,
@@ -903,19 +1048,20 @@ class DFMDialog:
         self.gerber_dir.trace_add("write", lambda *_: self._refresh_source_display())
         self.gerber_panel.source.trace_add("write", lambda *_: self._refresh_source_display())
         self.smt.load_builtin()
-        self.workbench.bind("<<NotebookTabChanged>>", lambda _: self._tasks_changed(tuple(self.tasks.pending)))
+        self.workbench.navigate("sources" if self._classic_layout or self._top_layout else "home")
 
     def _build_overview(self):
         """总览页：状态卡 + 执行进度动画 + Gerber / ODB++ 图形查看器入口。"""
         # 总览内容比窗口高时仍可滚动到底部动作按钮，不靠“缩窗口”凑合。
         from src.ui.responsive import scroll_workbench
-        page = scroll_workbench(self.overview)
+        page = scroll_workbench(self.overview, minimum=820 if self._top_layout else 760)
         self.overview_scroll = page
         head = FlowBar(page)
         head.pack(fill=tk.X)
-        head.add(ttk.Label(head, text="设计 → 制造 · 统一验证工作区", style="Section.TLabel"))
-        head.add(ttk.Label(head, text="01 导入资料  /  02 选择 PCB 与 SMT 能力  /  03 整体分析  /  04 评审与报告",
-                           foreground=COLORS["muted"]))
+        head.add(ttk.Label(head, text="本轮检查与执行" if self._top_layout else "设计 → 制造 · 统一验证工作区", style="Section.TLabel"))
+        if not self._top_layout:
+            head.add(ttk.Label(head, text="01 导入资料  /  02 选择 PCB 与 SMT 能力  /  03 整体分析  /  04 评审与报告",
+                                foreground=COLORS["muted"]))
         cards = ttk.Frame(page)
         cards.pack(fill=tk.X, pady=(10, 6))
         self.overview_vars = {}
@@ -946,39 +1092,19 @@ class DFMDialog:
                                 "gerber": ["gerber_read", "gerber_analysis", "verdict"],
                                 "smt": ["smt_sources", "smt_rules", "smt_geometry", "smt_assembly", "verdict"]}
         self.progress_stages["smt"] = ["smt_sources", "smt_rules", "smt_geometry", "smt_assembly", "verdict"]
-        viewers = ttk.Frame(page)
-        viewers.pack(fill=tk.X, pady=(2, 8))
-        viewers.columnconfigure(0, weight=1)
-        viewers.columnconfigure(1, weight=1)
-        self.viewer_models = {}
-        for column, (key, title, hint) in enumerate((
-                ("gerber", "Gerber 图形查看器", "文件 / 整套目录 / 压缩包；只读显示，不参与判定"),
-                ("odb", "ODB++ 图形查看器", "Job 目录或归档 + step；未对齐只查看，不判位置"))):
-            card = Card(viewers, title, hint)
-            card.grid(row=0, column=column, sticky="nsew", padx=(0, 12), pady=4)
-            row = FlowBar(card.content)
-            row.pack(fill=tk.X)
-            status = tk.StringVar(value="未导入")
-            self.viewer_models[key] = dict(status=status, loaded=None, source="", pending=False)
-            self.viewer_models[key]["buttons"] = []
-            row.add(ttk.Label(row, textvariable=status, wraplength=330))
-            if key == "gerber":
-                row.add(ttk.Button(row, text="导入 Gerber…", command=lambda: self._import_viewer("gerber")))
-                self.viewer_models[key]["buttons"].append(
-                    row.add(ttk.Button(row, text="查看图形", command=lambda: self._open_viewer("gerber"))))
-            else:
-                row.add(ttk.Entry(row, textvariable=self.odb_step, width=9))
-                row.add(ttk.Button(row, text="导入 ODB++…", command=lambda: self._import_viewer("odb")))
-                self.viewer_models[key]["buttons"].append(
-                    row.add(ttk.Button(row, text="查看图形", command=lambda: self._open_viewer("odb"))))
         self.overview_source = tk.StringVar()
-        ttk.Label(page, textvariable=self.overview_source, wraplength=1050,
-                  justify=tk.LEFT).pack(fill=tk.X, pady=(2, 10))
-        actions = ttk.Frame(page)
-        actions.pack(fill=tk.X)
-        ttk.Button(actions, text="PCB 设置与结果 →", command=lambda: self.workbench.select(self.brd_body)).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Button(actions, text="SMT 供应商与结果 →", command=lambda: self.workbench.select(self.smt)).pack(side=tk.LEFT)
-        ttk.Label(page, text="整体分析复用本轮 PCB 提取资料执行 SMT；独立 Gerber 缺 BRD 时 SMT 明确未执行。\n通过项不抵消失败或覆盖缺口；规则来源、输入版本和模型确认始终保留。查看器图形是显示简化后的真实底片，不能当量测值。", wraplength=1050).pack(anchor=tk.W, pady=10)
+        if not self._top_layout:
+            ttk.Label(page, textvariable=self.overview_source, wraplength=1050,
+                       justify=tk.LEFT).pack(fill=tk.X, pady=(2, 10))
+        if self._top_layout:
+            from src.ui.compact_workspace import build_stage_details
+            build_stage_details(self, page)
+        else:
+            guide = Card(page, "工作流", "按左侧页面顺序完成，不在总览重复管理输入。")
+            guide.pack(fill=tk.X, pady=12)
+            ttk.Label(guide.content, text="数据源  →  检查与执行  →  问题清单 / 版图定位  →  报告导出",
+                      style="Card.TLabel").pack(anchor=tk.W, pady=12)
+            ttk.Label(page, text="整体分析复用本轮 PCB 提取资料执行 SMT；独立 Gerber 缺 BRD 时 SMT 明确未执行。\n通过项不抵消失败或覆盖缺口；规则来源、输入版本和模型确认始终保留。查看器图形是显示简化后的真实底片，不能当量测值。", wraplength=1050).pack(anchor=tk.W, pady=10)
 
     # ------------------------------------------------------------------ 查看器
     def _import_viewer(self, kind):
@@ -997,6 +1123,10 @@ class DFMDialog:
 
     def _load_viewer(self, kind, path):
         state = self.viewer_models[kind]
+        if state["pending"]:
+            return
+        self._reject_layout_source(state.get("loaded"))
+        state["loaded"] = None
         state["pending"] = True
         state["status"].set("正在读取图形…")
         revision = self._input_revision
@@ -1010,12 +1140,15 @@ class DFMDialog:
                 state["status"].set("读取期间输入已变化，已丢弃旧图形")
                 return
             state["loaded"] = result
+            state["analysis_bound"] = False
             state["source"] = result["source"]
             model = result["model"]
             state["status"].set(f"{len(model['layers'])} 层 · {len(model['issues'])} 个问题标记 · "
                                 f"{os.path.basename(result['source']) if result['source'] else ''}"
                                 + (f" · step {model.get('selected_step')}" if model.get("selected_step") else ""))
             self._refresh_action_states()
+            if state.get("purpose") and state["purpose"].get() == "参与本轮分析":
+                self._apply_viewer_input(kind)
         def failed(error):
             state["pending"] = False
             state["loaded"] = None
@@ -1027,7 +1160,7 @@ class DFMDialog:
         state = self.viewer_models.get(kind) or {}
         loaded = state.get("loaded")
         if loaded and not analysis:
-            return self._show_viewer(kind, loaded)
+            return self._verify_viewer(kind, loaded, lambda: self._show_viewer(kind, loaded))
         if state.get("pending"):
             self.status_var.set("图形正在后台读取，完成后自动打开查看器…")
             return None
@@ -1037,12 +1170,64 @@ class DFMDialog:
         self._load_viewer_from_result(kind)
         return None
 
-    def _show_viewer(self, kind, loaded):
+    def _verify_viewer(self, kind, loaded, done):
+        from src.application.geometry_view import verify_view_sources
+        revision = self._input_revision
+        state = self.viewer_models[kind]
+        def verified(_):
+            if state.get("loaded") is loaded and revision == self._input_revision:
+                done()
+        def failed(error):
+            if state.get("loaded") is loaded:
+                self._reject_layout_source(loaded)
+                state["loaded"] = None
+                state["status"].set("资料已变化，旧图形失效，请重新导入：" + str(error))
+                self._refresh_action_states()
+        self.tasks.submit("viewer-verify-" + kind, lambda: verify_view_sources(loaded), verified, failed)
+
+    def _apply_viewer_input(self, kind):
+        state = self.viewer_models[kind]
+        if state["purpose"].get() == "仅查看":
+            state["status"].set("仅查看；不改变分析输入。已采用资料需在分析页显式清除。")
+            return
+        loaded = state.get("loaded")
+        if not loaded:
+            state["status"].set("请先成功读取资料，再应用到分析")
+            return
+        self._verify_viewer(kind, loaded, lambda: self._adopt_viewer_input(kind, loaded))
+
+    def _adopt_viewer_input(self, kind, loaded):
+        path = loaded["source"]
+        if self._pcb_inputs_busy():
+            self.status_var.set("分析正在进行，请完成后再应用资料用途")
+            return
+        if kind == "gerber":
+            self._load_gerber_source(path)
+            if self.brd_path.get().strip():
+                self.smt.gerber_path.set(path)
+                self.smt.gerber_confirmed.set(False)
+        else:
+            self._load_odb_source(path)
+        self.viewer_models[kind]["status"].set("已应用到分析输入 · 版本 / 原点仍需按分析页门槛核对")
+
+    def _show_viewer(self, kind, loaded, detached=False):
         from src.ui.geometry_viewer import open_viewer
         model = loaded["model"]
         subtitle = "来源：" + str(loaded["source"]) + " · " + "；".join(model["notes"])
-        return open_viewer(self.win, model, title=("Gerber 图形查看器" if kind == "gerber" else "ODB++ 图形查看器"),
-                           subtitle=subtitle)
+        if detached:
+            return open_viewer(self.win, model, title=("Gerber 图形查看器" if kind == "gerber" else "ODB++ 图形查看器"), subtitle=subtitle)
+        self.layout_kind.set("ODB++" if kind == "odb" else "Gerber")
+        self._layout_payload = loaded
+        self._layout_kind_loaded = kind
+        self._layout_analysis_bound = bool(self.viewer_models[kind].get("analysis_bound"))
+        self._layout_is_demo = False
+        self.viewer.set_model(model, subtitle)
+        point = getattr(self, "_pending_layout_point", None)
+        self._pending_layout_point = None
+        if point and point.get("x_mm") is not None and point.get("y_mm") is not None:
+            self.viewer.focus_point(point["x_mm"], point["y_mm"])
+        self.workbench.navigate("board")
+        return self.viewer
 
     def _load_viewer_from_result(self, kind):
         """读取本轮判定实际使用的同一批底片，避免“看到的是另一套文件”。"""
@@ -1051,6 +1236,7 @@ class DFMDialog:
         state["status"].set("正在读取本轮分析图形…")
         revision = self._input_revision
         result = deepcopy(self.last_result)
+        result_id = self.last_result
 
         def work():
             from src.application.geometry_view import result_view
@@ -1058,10 +1244,11 @@ class DFMDialog:
 
         def done(payload):
             state["pending"] = False
-            if revision != self._input_revision:
+            if revision != self._input_revision or self.last_result is not result_id:
                 state["status"].set("读取期间输入已变化，已丢弃旧图形")
                 return
             state["loaded"] = payload
+            state["analysis_bound"] = True
             state["source"] = payload["source"]
             model = payload["model"]
             state["status"].set(f"本轮图形已载入 · {len(model['layers'])} 层 · {len(model['issues'])} 个问题标记")
@@ -1082,19 +1269,26 @@ class DFMDialog:
                                "点只按阶段完成累计，不靠猜耗时前进")
 
     def _progress_stage(self, stage):
+        if isinstance(stage,str) and stage.startswith("completed:"):
+            self.progress_matrix.complete_stage(stage.removeprefix("completed:"))
+            return
+        if stage == "smt_failed":
+            self._progress_finish("error", label="SMT 分析失败")
+            return
         if stage == "smt_start":
             # 单独执行 SMT 时由本动画显示 SMT 阶段；整体分析已在运行，不重启。
-            if self.progress_matrix.state == "idle":
+            if "pcb-analysis" not in self.tasks.pending:
                 self._progress_start("smt")
             return
         if stage == "smt_done":
             if "pcb-analysis" not in self.tasks.pending and self.progress_matrix.state == "running":
                 result = self.smt.last_result or {}
-                gaps = bool(result.get("assembly_errors")) or any(row.get("missing")
-                                                                   for row in result.get("assembly_coverage", []))
+                gaps = has_inspection_gaps(smt=result)
                 self._progress_finish("partial" if gaps else "complete")
             return
         if self.progress_matrix.state != "running":
+            return
+        if stage not in self.progress_matrix.stages:
             return
         self.progress_matrix.advance(stage, label=self.progress_step_labels.get(stage, stage))
         shot = self.progress_matrix.snapshot()
@@ -1116,6 +1310,12 @@ class DFMDialog:
 
     def _brd_path_changed(self, *_args):
         self.workbench.select(self.brd_body)
+        # Preserve explicitly imported supplements when adding the FIRST BRD.
+        # Switching from an existing board still clears stale prior-board data.
+        supplements = None
+        if self.brd_path.get().strip() and not self._loaded_path:
+            supplements = (self.pcb_gerber_source.get(), self.odb_path.get(), self.odb_step.get(),
+                           self.smt.bom_path.get(), getattr(self, "_odb_info", None))
         self._changing_board = True
         try:
             self.gerber_panel.source.set("")
@@ -1125,12 +1325,26 @@ class DFMDialog:
         finally:
             self._changing_board = False
         self._clear_imported_board("")
+        if supplements:
+            gerber, odb, step, bom, info = supplements
+            self._changing_board = True
+            try:
+                self.gerber_dir.set(gerber)
+                self.odb_path.set(odb)
+                self.odb_step.set(step)
+                self.smt.bom_path.set(bom)
+                self._odb_info = info
+                if gerber or odb:
+                    self.auto_manufacturing.set(False)
+                    self.auto_gerber.set(False)
+            finally:
+                self._changing_board = False
         self._refresh_source_display()
 
     def _gerber_path_edited(self, *_):
         if self._changing_board:
             return
-        if self._gerber_active() and self.pcb_gerber_source.get().strip() != self.gerber_panel.source.get():
+        if self._gerber_active() and self.gerber_panel.source_kind == "gerber" and self.pcb_gerber_source.get().strip() != self.gerber_panel.source.get():
             self.gerber_panel.info = None
             self.gerber_panel.invalidate()
             self.status_var.set("Gerber 路径已变化，请点击读取 Gerber")
@@ -1145,12 +1359,16 @@ class DFMDialog:
         if not hasattr(self, "gerber_panel"):
             return
         brd = self.brd_path.get().strip()
-        gerber = self.pcb_gerber_source.get().strip() or self.gerber_panel.source.get().strip() or self.gerber_dir.get().strip()
+        gerber = self.pcb_gerber_source.get().strip() or self.gerber_dir.get().strip()
         lines = []
         if brd:
             lines.append("BRD：" + brd)
         if gerber:
             lines.append("Gerber：" + gerber)
+        if self.odb_path.get().strip():
+            lines.append("ODB++：" + self.odb_path.get().strip())
+        if hasattr(self, "smt") and self.smt.bom_path.get().strip():
+            lines.append("BOM：" + self.smt.bom_path.get().strip())
         self.source_path_var.set("\n".join(lines) or "尚未导入资料")
 
     def _refresh_action_labels(self):
@@ -1170,6 +1388,8 @@ class DFMDialog:
         self.overview_source.set(self.source_path_var.get()+"\nSMT："+self.smt.meta.get())
 
     def _clear_imported_board(self, reason):
+        self._cancel_brd_auto()
+        self.native_gerber_status.set("")
         self._load_token += 1  # 旧读取线程的结果不能让新路径变为已导入
         self._loading = False
         self._loaded_path = ""
@@ -1200,7 +1420,14 @@ class DFMDialog:
     def _invalidate_results(self, *_args):
         if self._changing_board:
             return
+        if hasattr(self, "native_gerber_status"):
+            self.native_gerber_status.set("")
         self._input_revision += 1
+        self._clear_analysis_layout()
+        for state in getattr(self, "viewer_models", {}).values():
+            if state.get("analysis_bound"):
+                state["loaded"] = None
+                state["status"].set("本轮分析输入变化，旧问题底图失效")
         self._overall_state="idle";self._overall_error=""
         if hasattr(self, "progress_matrix"):
             self.progress_matrix.reset("输入已变化 · 本轮未执行")
@@ -1339,7 +1566,8 @@ class DFMDialog:
 
     def _open_problem_point(self, point):
         if self._gerber_active():
-            self.gerber_panel.preview()
+            self._pending_layout_point = dict(point)
+            self._open_viewer("gerber", analysis=True)
             return
         self._start_editor(point=point)
 
@@ -1450,7 +1678,9 @@ class DFMDialog:
             self._component_brd_path = os.path.normcase(os.path.abspath(path))
             self.results.show_components(coordinates, "" if coordinates else "未读到器件放置原点；请点「打开 BRD」提取")
             if select_tab:
-                self.results.nb.select(2)
+                if self._top_layout:
+                    self.workbench.navigate("issues")
+                self.results.nb.select(self.results.component_tab)
             if auto_analyze:
                 self.editor_status.set(f"Allegro：已提取 {len(coordinates)} 个器件 X/Y" if coordinates else
                                        "Allegro：没有器件原点，请检查 evan_pick.log")
@@ -1538,7 +1768,21 @@ class DFMDialog:
         except (ValueError, OSError) as exc:
             self._clear_imported_board(str(exc))
             return
+        supplements = (self.gerber_dir.get(), self.odb_path.get(), self.odb_step.get(), self.smt.bom_path.get(),
+                       getattr(self, "_odb_info", None), self.auto_manufacturing.get(), self.auto_gerber.get())
         self._clear_imported_board("")
+        self._changing_board = True
+        try:
+            gerber, odb, step, bom, info, auto, auto_gerber = supplements
+            self.gerber_dir.set(gerber)
+            self.odb_path.set(odb)
+            self.odb_step.set(step)
+            self.smt.bom_path.set(bom)
+            self._odb_info = info
+            self.auto_manufacturing.set(auto)
+            self.auto_gerber.set(auto_gerber)
+        finally:
+            self._changing_board = False
         self._set_brd_status("正在读取 BRD ...")
         self._load_token += 1
         token = self._load_token
@@ -1602,7 +1846,8 @@ class DFMDialog:
                         self.status_var.set("BRD 已导入，确认逐层叠构和板厂能力后执行分析")
                         self.gerber_panel.show_layers([dict(name=name, role="BRD 铜层", objects="", bounds_mm=[])
                                                       for name in payload.get("layers", [])])
-                        self.results.show_components([], "未获取器件坐标；点击执行 PCB 分析后后台 extracta 提取，不打开 Editor")
+                        self.results.show_components([], "未获取器件坐标；后台提取后更新，不打开 Editor")
+                        self._queue_brd_auto(token)
                 else:
                     self._clear_imported_board(f"读取 BRD 失败: {payload}")
                 self._tasks_changed(tuple(self.tasks.pending))
@@ -1647,6 +1892,7 @@ class DFMDialog:
         self._cancel_poll()
 
     def _cancel_poll(self):
+        self._cancel_brd_auto()
         if self._ui_poll_id is not None:
             try:
                 self.win.after_cancel(self._ui_poll_id)
@@ -1668,10 +1914,12 @@ class DFMDialog:
 
     # ------------------------------------------------------------ 分析
     def _run(self, editor_ready=False, overall=False):
+        if not self._check_license_expiry():
+            return
         if self._pcb_inputs_busy() or any(k in self.tasks.pending for k in ("smt-analysis","smt-profile","smt-bom-import")):
             return
         if self._gerber_active():
-            if self.pcb_gerber_source.get().strip() != self.gerber_panel.source.get():
+            if self.gerber_panel.source_kind == "gerber" and self.pcb_gerber_source.get().strip() != self.gerber_panel.source.get():
                 messagebox.showwarning("Gerber 未就绪", "路径已变化，请重新读取 Gerber", parent=self.win)
                 return
             self.gerber_panel.run()
@@ -1713,19 +1961,35 @@ class DFMDialog:
         editor_path = self.editor_path.get()
         auto_manufacturing = self.auto_manufacturing.get()
         odb_exporter = self.odb_exporter.get().strip()
+        bom_path = self.smt.bom_path.get().strip()
+        from src.infrastructure.snapshots import capture_sources, verify_sources
+        try:
+            bom_sources = capture_sources([bom_path]) if bom_path else []
+        except (ValueError, OSError) as exc:
+            messagebox.showwarning("BOM未就绪", str(exc), parent=self.win)
+            return
 
         request = PCBAnalysisRequest(
             brd_path=brd_path, design=deepcopy(design), **options, coordinate_dir=coordinate_dir,
             design_unit=design_unit, gerber_dir=gerber_dir, geometry_data=geometry_data,
             odb_path=odb_path, odb_step=odb_step, auto_gerber=auto_gerber,
             auto_manufacturing=auto_manufacturing, editor_path=editor_path, odb_exporter=odb_exporter,
-            output_dir=self._pcb_output_dir(), stackup_sources=tuple(deepcopy(self.params.stackup_sources)))
+            output_dir=self._pcb_output_dir(), stackup_sources=tuple(deepcopy(self.params.stackup_sources)),
+            allow_partial_sources=True)
 
         smt_snapshot=None
         if overall:
             try: smt_snapshot=self.smt.capture_analysis()
             except (ValueError,OSError) as exc:
                 messagebox.showwarning("整体分析条件",str(exc),parent=self.win);return
+            if odb_path:
+                # PCB runs both geometries independently. SMT uses one final
+                # layer source with an explicit policy (ODB identities first),
+                # never blends unaligned Gerber/ODB geometries.
+                smt_snapshot.update(odb_path=odb_path, odb_step=odb_step or "", gerber_dir="",
+                                    odb_confirmed=False, gerber_confirmed=False)
+            elif gerber_dir:
+                smt_snapshot.update(gerber_dir=gerber_dir, gerber_confirmed=False)
             self.smt.invalidate()
             self._overall_state="running";self._overall_error=""
         smt_revision=self.smt._revision
@@ -1734,19 +1998,28 @@ class DFMDialog:
         def compute():
             from dataclasses import replace
             from src.application.brd_extraction import prepare_brd_data
+            verify_sources(bom_sources)
             self._manufacturing_stage_queue.put((revision, "extracta"))
             payload = prepare_brd_data(brd_path, extraction_output, editor_path, min(request.timeout, 90))
             # Deliver extraction on the main thread even if manufacturing later fails.
             self._manufacturing_stage_queue.put((revision, ("extracted", payload)))
             pcb=run_pcb_analysis(replace(request, native_data=payload), progress=lambda stage:
                                     self._manufacturing_stage_queue.put((revision, stage)))
+            if bom_path:
+                from src.application.source_bundle import attach_bom
+                actual_design = deepcopy(pcb.get("analyzed_design", design))
+                actual_design["_native_payload"] = pcb.get("native_extraction", payload)
+                pcb = attach_bom(pcb, bom_path, actual_design, odb_path=odb_path, odb_step=odb_step)
+                verify_sources(bom_sources)
+            pcb["sources_used"] = dict(brd=brd_path, gerber=gerber_dir, odb=odb_path, bom=bom_path)
             if not overall: return pcb
             self._manufacturing_stage_queue.put((revision, "smt"))
             actual=deepcopy(pcb.get("analyzed_design",design))
             actual.update(_input_brd=brd_path,_brd_sha256=design["_brd_sha256"],_brd_signature=design.get("_brd_signature"),
                           _native_payload=pcb.get("native_extraction",payload))
             from src.application.overall_analysis import compute_smt_snapshot
-            try: smt=compute_smt_snapshot(smt_snapshot,actual,pcb)
+            try: smt=compute_smt_snapshot(smt_snapshot,actual,pcb,
+                progress=lambda name: self._manufacturing_stage_queue.put((revision,"smt_"+name)))
             except Exception as exc:
                 return dict(pcb=pcb,smt=None,smt_error=str(exc))
             from uuid import uuid4
@@ -1760,7 +2033,7 @@ class DFMDialog:
                 self._overall_state="idle"
                 self._progress_finish("idle")
                 return
-            gaps = bool(result.get("geometry_coverage")) if not overall else bool(result["pcb"].get("geometry_coverage"))
+            gaps = has_inspection_gaps(result) if not overall else has_inspection_gaps(result["pcb"], result["smt"])
             if overall:
                 bundle=result;result=bundle["pcb"]
                 self._overall_state="complete";self._overall_error=bundle["smt_error"]
@@ -1785,10 +2058,16 @@ class DFMDialog:
                 self._progress_finish("error", label="执行失败 · 详见诊断日志")
                 self.status_var.set("PCB 分析失败：" + error)
                 self.result_var.set("PCB 分析失败：" + error)
+                self.brd_auto_status.set("自动导出/提取/比对未完成：" + error)
                 from src.infrastructure.diagnostics import log_path
                 messagebox.showerror("PCB 分析失败", error + "\n\n诊断日志：" + str(log_path()), parent=self.win)
 
         # A failed rerun must not leave an older analysis looking like its result.
+        self._clear_analysis_layout()
+        for state in self.viewer_models.values():
+            if state.get("analysis_bound"):
+                state["loaded"] = None
+                state["status"].set("正在重新分析 · 旧底图失效")
         self.last_result = None
         self.last_design = {}
         if not overall: self.smt.invalidate()
@@ -1805,6 +2084,7 @@ class DFMDialog:
     def _render_pcb(self, result, design):
         self.last_result = result
         self.last_design = design
+        self._show_native_output(result)
         self.params.show_measurements(result)
 
         self.results.render_capability(result)
@@ -1839,6 +2119,8 @@ class DFMDialog:
 
     # ------------------------------------------------------------ 导出
     def _export_analysis(self):
+        if not self._check_license_expiry():
+            return
         self.smt.check_source_changes()
         available=[]
         if self.last_result and self.smt.last_result: available.append("dfm")
@@ -1850,6 +2132,8 @@ class DFMDialog:
         if selected: self._export(*selected)
 
     def _export(self, kind="pcb", selected_path=None):
+        if not self._check_license_expiry():
+            return
         if self._gerber_active():
             if kind == "pcb":
                 self.gerber_panel.export(self.report_format.get(), self.hide_low_priority.get(), selected_path=selected_path)

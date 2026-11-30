@@ -19,6 +19,9 @@ BRD-AI: DFM 规则引擎 (结构化问题模型)
 """
 from typing import Any, Dict, List, Optional
 
+import re
+from src.domain.finding_identity import identity, required_value, tag_finding, value_key
+
 MIL_TO_MM = 0.0254
 
 SEVERITY_LEVELS = ["危险", "高", "中", "低", "关闭"]
@@ -212,6 +215,14 @@ def _items_to_issues(items: List[dict]) -> List[dict]:
             severity=sev, description=it.get("message", ""),
             measured=measured, required=required, unit=unit, note=note,
         ))
+        issues[-1].update({key: it[key] for key in ("field", "rule_id", "limit_id", "coverage_state",
+            "inspection_phase", "inspection_verdict", "decision_scope", "source", "source_detail", "rule_source",
+            "rule_sha256", "capability_path", "capability_paths", "comparison") if key in it})
+        issues[-1]["layer"] = it.get("layer", "")
+        issues[-1].setdefault("rule_id", identity("rule-", it.get("field") or it.get("capability_path") or
+            re.sub(r"\s+", " ", LAYER_TOKEN.sub(" ", it.get("item", ""))).strip()))
+        issues[-1]["issue_id"] = identity("issue-", [issues[-1]["rule_id"], value_key(required),
+            unit, it.get("layer", ""), status, it.get("source_detail", "")])
     return issues
 
 
@@ -536,6 +547,143 @@ def summarize_issues(issues: List[dict]) -> Dict[str, int]:
         summary[it.get("severity", "中")] = summary.get(it.get("severity", "中"), 0) + 1
     summary["总计"] = len(issues)
     return summary
+
+
+# 规则名里的层号写法很多：L1 / TOP / copper_L1 / silkscreen_top / mask_bottom …
+# 合并同类问题点时这些都只算“涉及层”，不能各留一条重复行。
+LAYER_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:copper|silkscreen|solder[_ ]?mask|solder[_ ]?paste|mask|silk)[_ ]"
+    r"|(?:top|bottom|bot)[_ ])?L\d+(?![0-9A-Za-z])"
+    r"|(?<![A-Za-z0-9])(?:copper|silkscreen|solder[_ ]?mask|solder[_ ]?paste|mask|silk)[_ ](?:top|bot|bottom)(?![0-9A-Za-z])"
+    r"|(?<![A-Za-z0-9])(?:TOP|BOTTOM|BOT)(?![0-9A-Za-z])",
+    re.IGNORECASE)
+RULE_LAYER = LAYER_TOKEN
+
+
+def issue_rules(issue: dict) -> List[str]:
+    """问题点对应的原始规则名；合并后仍按这些名字回捞坐标明细。"""
+    return list(dict.fromkeys(issue.get("rules") or [issue.get("rule", "")]))
+
+
+def _has_point(row: dict) -> bool:
+    return row.get("x_mm") is not None and row.get("y_mm") is not None
+
+
+def issue_locations(issue: dict, locations: List[dict], with_coordinates: bool = True) -> List[dict]:
+    """Explicit membership wins. Legacy snapshots use a strict limit/source join once."""
+    if "member_ids" in issue:
+        wanted = set(issue["member_ids"])
+        rows = [row for row in locations or [] if (row.get("finding_id") or tag_finding(dict(row))["finding_id"]) in wanted]
+    else:
+        rows = [row for row in locations or [] if _legacy_member(issue, row)]
+    return [row for row in rows if _has_point(row)] if with_coordinates else rows
+
+
+def _legacy_member(issue, point):
+    if issue.get("rule_id") and point.get("rule_id"):
+        if issue["rule_id"] != point["rule_id"]:
+            return False
+    elif point.get("item") not in issue_rules(issue):
+        return False
+    layers = issue.get("layers") or ([issue["layer"]] if issue.get("layer") else [])
+    if layers and point.get("layer") not in layers:
+        return False
+    if issue.get("field") and point.get("field") and issue["field"] != point["field"]:
+        return False
+    if value_key(required_value(issue)) != value_key(required_value(point)):
+        return False
+    if issue.get("unit", "") != point.get("unit", ""):
+        return False
+    if issue.get("limit_id") and point.get("limit_id") and issue["limit_id"] != point["limit_id"]:
+        return False
+    if issue.get("comparison") and point.get("comparison") and issue["comparison"] != point["comparison"]:
+        return False
+    source = issue.get("source_detail")
+    if source and source != point.get("source"):
+        return False
+    return True
+
+
+def issue_identity(issue: dict) -> tuple:
+    """同一问题点的判定键：去掉层号/网络差异后的规则名 + 要求值 + 单位。
+
+    层号只作为“涉及层”汇总，不再各自生成一条重复问题；但要求值不同（例如
+    不同铜厚分档）仍是不同问题点，不能合并成一条掩盖差异。
+    """
+    rule = re.sub(r"\s+", " ", LAYER_TOKEN.sub(" ", str(issue.get("rule", "")))).strip()
+    rule_key = issue.get("rule_id") or rule or str(issue.get("rule", ""))
+    return (rule_key, str(issue.get("unit", "")), value_key(required_value(issue)),
+            issue.get("comparison", ""), issue.get("decision_scope", ""), issue.get("coverage_state", ""),
+            issue.get("rule_sha256", ""), issue.get("limit_id", ""))
+
+
+def group_issues(issues: List[dict], locations: Optional[List[dict]] = None) -> List[dict]:
+    """把重复问题点合成一条；数量取实际坐标数，明细留给链接页列出全部坐标与位号。"""
+    locations = locations or []
+    groups: Dict[tuple, dict] = {}
+    order: List[tuple] = []
+    for issue in issues:
+        key = issue_identity(issue)
+        members = issue_locations(issue, locations, with_coordinates=False)
+        member_ids = [tag_finding(dict(row))["finding_id"] for row in members]
+        tokens = [match.group(0) for match in RULE_LAYER.finditer(str(issue.get("rule", "")))]
+        if key in groups:
+            merged = groups[key]
+            merged["codes"].append(issue.get("code", ""))
+            merged["rules"].append(issue.get("rule", ""))
+            merged["member_ids"].extend(member_ids)
+            merged["count"] += int(issue.get("count", 1) or 1)
+            for token in tokens:
+                if token.upper() not in [value.upper() for value in merged["tokens"]]:
+                    merged["tokens"].append(token)
+            for layer in [issue.get("layer", "")]:
+                if layer and layer not in merged["layers"]:
+                    merged["layers"].append(layer)
+            if SEVERITY_ORDER.get(issue.get("severity"), 9) < SEVERITY_ORDER.get(merged["severity"], 9):
+                merged.update(severity=issue["severity"], description=issue.get("description", ""),
+                              suggestion=issue.get("suggestion", ""), note=issue.get("note", ""))
+            if merged.get("x") is None and issue.get("x") is not None:
+                merged.update(x=issue.get("x"), y=issue.get("y"))
+            continue
+        groups[key] = dict(issue, identity=key, codes=[issue.get("code", "")],
+                           group_id=identity("group-", key), member_ids=member_ids,
+                           rules=[issue.get("rule", "")], tokens=list(tokens),
+                           layers=[issue.get("layer", "")] if issue.get("layer") else [],
+                           count=int(issue.get("count", 1) or 1),
+                           duplicates=1)
+        order.append(key)
+    result = []
+    for key in order:
+        group = groups[key]
+        group["rules"] = list(dict.fromkeys(group["rules"]))
+        group["member_ids"] = list(dict.fromkeys(group["member_ids"]))
+        points = issue_locations(group, locations)
+        group["coordinate_count"] = len(points)
+        group["record_count"] = len(issue_locations(group, locations, with_coordinates=False))
+        group["count"] = max(len(points), group["count"])
+        for row in points:
+            if row.get("layer") and row["layer"] not in group["layers"]:
+                group["layers"].append(row["layer"])
+        group["layers"] = sorted(set(group["layers"]))
+        group["layer"] = " / ".join(group["layers"]) or group.get("layer", "")
+        group["duplicates"] = len(group["codes"])
+        # 合并后不能继续显示“L1 最小线宽”却代表 L1~L8；标题改为基础名 + 层清单。
+        base = re.sub(r"\s+", " ", LAYER_TOKEN.sub(" ", str(group.get("rule", "")))).strip() or str(group.get("rule", ""))
+        if group["duplicates"] > 1 and group["tokens"]:
+            group["rule"] = f"{base}（{'、'.join(token.upper() for token in group['tokens'])}）"
+        elif group["duplicates"] > 1 and len(group["layers"]) > 1:
+            group["rule"] = f"{base}（{len(group['layers'])} 层）"
+        group["code"] = group["codes"][0] + (f" 等{len(group['codes'])}条" if len(group["codes"]) > 1 else "")
+        # “打开”看不出是否真的判过；缺数据/未接入必须直接写在状态里。
+        group["display_status"] = (group.get("coverage_state") + "·未判定"
+                                   if group.get("coverage_state") in ("缺数据", "未接入", "部分检查", "已取得数据")
+                                   else group.get("status", "打开"))
+        group["note"] = ((group.get("note") or "") +
+                         (f"；已合并 {len(group['codes'])} 条同类问题点，坐标明细见本页链接"
+                          if len(group["codes"]) > 1 else "")).strip("；")
+        result.append(group)
+    result.sort(key=lambda row: (SEVERITY_ORDER.get(row["severity"], 9), row["codes"][0]))
+    return result
 
 
 def compute_risk_score(issues: List[dict]) -> dict:

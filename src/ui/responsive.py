@@ -9,7 +9,7 @@ class FlowBar(ttk.Frame):
     """Reflow children at their requested DPI-scaled width, never clip buttons."""
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
-        self.bind("<Configure>", self._layout)
+        self.bind("<Configure>", self._schedule_layout)
         self._job = None
         self._signature=None
         self.bind("<Destroy>",self._destroyed,add="+")
@@ -18,6 +18,12 @@ class FlowBar(ttk.Frame):
         widget.grid(row=0, column=len(self.winfo_children())-1, sticky="w", padx=4, pady=3)
         if self._job is None:self._job=self.after_idle(self._layout)
         return widget
+
+    def _schedule_layout(self, _event=None):
+        # Geometry propagation may emit another Configure during grid layout.
+        # Never re-enter synchronously inside update_idletasks (resize livelock).
+        if self._job is None:
+            self._job = self.after(30, self._layout)
 
     def _layout(self, _event=None):
         self._job=None
@@ -49,12 +55,12 @@ class FlowBar(ttk.Frame):
             self.after_cancel(self._job);self._job=None
 
 
-def scroll_workbench(master):
+def scroll_workbench(master, minimum=760):
     frame = ttk.Frame(master)
     frame.pack(fill=tk.BOTH, expand=True)
     frame.rowconfigure(0, weight=1)
     frame.columnconfigure(0, weight=1)
-    canvas = tk.Canvas(frame, highlightthickness=0, bg=COLORS["bg"])
+    canvas = tk.Canvas(frame, highlightthickness=0, borderwidth=0, relief="flat", bg=COLORS["bg"])
     canvas.grid(row=0, column=0, sticky="nsew")
     vertical = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
     vertical.grid(row=0, column=1, sticky="ns")
@@ -62,16 +68,24 @@ def scroll_workbench(master):
     horizontal.grid(row=1, column=0, sticky="ew")
     canvas.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
     content = ttk.Frame(canvas)
+    content.scroll_canvas = canvas
     window = canvas.create_window(0, 0, window=content, anchor="nw")
 
     def resized(event=None):
         # Small screens retain a scrollable logical workspace instead of hiding controls.
-        minimum = 760
         width=max(canvas.winfo_width(),minimum)
         height=max(canvas.winfo_height(),content.winfo_reqheight())
         if int(float(canvas.itemcget(window,"width")))!=width or int(float(canvas.itemcget(window,"height")))!=height:
             canvas.itemconfigure(window,width=width,height=height)
         canvas.configure(scrollregion=canvas.bbox("all"))
+        if content.winfo_reqheight() > canvas.winfo_height()+2:
+            vertical.grid()
+        else:
+            vertical.grid_remove()
+        if minimum > canvas.winfo_width()+2:
+            horizontal.grid()
+        else:
+            horizontal.grid_remove()
     content.bind("<Configure>", resized)
     canvas.bind("<Configure>", resized)
     def wheel(event):

@@ -59,8 +59,6 @@ def render_png(model, area=None, size=(1100, 760), layers=None, show_issues=True
     def point(px, py):
         return (offset_x + (px - x0) * scale, offset_y + (y1 - py) * scale)
 
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    paint = ImageDraw.Draw(overlay)
     selected = layers if layers is not None else visible_layers(model)
     drawn_layers = drawn_features = 0
     truncated = False
@@ -72,32 +70,34 @@ def render_png(model, area=None, size=(1100, 760), layers=None, show_issues=True
         family = _role_family(layer.get("role"))
         color = _rgb(ROLE_COLORS.get(family, ROLE_COLORS["unknown"]))
         alpha = 255 if family == "outline" else LAYER_ALPHA
+        mask = Image.new("L", (width, height), 0)
+        paint = ImageDraw.Draw(mask)
         for polygon in rings:
             if not polygon:
                 continue
             outer = polygon[0]
             if len(outer) < 2:
                 continue
-            bounds = layer.get("bounds") or [min(p[0] for p in outer), min(p[1] for p in outer),
-                                             max(p[0] for p in outer), max(p[1] for p in outer)]
+            bounds = [min(p[0] for p in outer), min(p[1] for p in outer),
+                      max(p[0] for p in outer), max(p[1] for p in outer)]
             if not _inside(bounds, area):
                 continue
             coordinates = [point(px, py) for px, py in outer]
             if len(coordinates) > 2:
-                paint.polygon(coordinates, fill=color + (alpha,))
+                paint.polygon(coordinates, fill=alpha)
                 for hole in polygon[1:]:
                     if len(hole) > 2:
-                        paint.polygon([point(px, py) for px, py in hole], fill=BACKGROUND_RGB + (255,))
+                        paint.polygon([point(px, py) for px, py in hole], fill=0)
                 drawn_features += 1
         for line in lines:
             if len(line) < 2:
                 continue
-            paint.line([point(px, py) for px, py in line], fill=color + (255,), width=1)
+            paint.line([point(px, py) for px, py in line], fill=255, width=1)
             drawn_features += 1
+        image.paste(color, (0, 0, width, height), mask)
         drawn_layers += 1
         if layer.get("truncated"):
             truncated = True
-    image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
     draw = ImageDraw.Draw(image)
     markers = 0
     if show_issues:

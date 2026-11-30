@@ -18,7 +18,7 @@ from src.ui.responsive import FlowBar
 
 class SMTPanel(ttk.Frame):
     def __init__(self, master, get_design, tasks, on_export, on_locate=None, get_gerber=None,
-                  get_block_reason=None, on_result_changed=None, get_pcb_result=None, on_stage=None):
+                   get_block_reason=None, on_result_changed=None, get_pcb_result=None, on_stage=None, embedded=False):
         super().__init__(master, padding=14)
         # on_stage 只接收字符串并转投队列；后台线程不触碰任何 Tk 控件。
         self.on_stage = on_stage
@@ -70,7 +70,9 @@ class SMTPanel(ttk.Frame):
         bar.add(self.combo)
         self.combo.bind("<<ComboboxSelected>>", lambda _e: self._select_profile())
         self.run_button = ttk.Button(bar, text="仅分析 SMT", command=self.run)
-        bar.add(self.run_button)
+        self.run_button._flow_hidden = embedded
+        if not embedded:
+            bar.add(self.run_button)
         bar.add(ttk.Button(bar, text="补充资料 / 模型…", command=self._toggle_sources))
         self.sources_frame = ttk.Frame(self, padding=(10, 8))
         options = FlowBar(self.sources_frame)
@@ -115,9 +117,9 @@ class SMTPanel(ttk.Frame):
         ttk.Label(self, textvariable=self.summary, wraplength=1050).pack(anchor=tk.W, pady=(0, 8))
         split = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
         split.pack(fill=tk.BOTH, expand=True)
-        left = ttk.Frame(split, width=390)
+        left = ttk.Frame(split, width=340)
         right = ttk.Frame(split)
-        split.add(left, weight=1)
+        split.add(left, weight=0)
         split.add(right, weight=3)
         tabs = ttk.Notebook(right)
         tabs.pack(fill=tk.BOTH, expand=True)
@@ -147,6 +149,8 @@ class SMTPanel(ttk.Frame):
         self.review_tree.bind("<<TreeviewSelect>>", self._show_requirement)
         ttk.Label(left, text="输入值（空白时引用已确认的 PCB 页签字段）").pack(anchor=tk.W)
         _, self.form = scroll_area(left)
+        self.form.columnconfigure(0, weight=1)
+        self.form.columnconfigure(1, weight=0, minsize=86)
         # Create both trees before traced inputs can invalidate the panel.
         columns = ("status", "label", "actual", "limit", "unit", "margin", "source")
         self.tree = ttk.Treeview(right, columns=columns, show="headings")
@@ -179,7 +183,8 @@ class SMTPanel(ttk.Frame):
             self.findings.tag_configure(status, foreground=color)
             self.baseline_tree.tag_configure(status, foreground=color)
         self.availability_var = tk.StringVar()
-        ttk.Label(self, textvariable=self.availability_var, wraplength=1050).pack(anchor=tk.W, before=bar)
+        if not embedded:
+            ttk.Label(self, textvariable=self.availability_var, wraplength=1050).pack(anchor=tk.W, before=bar)
         self.refresh_availability()
 
     @staticmethod
@@ -486,8 +491,8 @@ class SMTPanel(ttk.Frame):
             label = rule["label"] + f" ({rule['unit']})"
             prefix = "工艺实测" if rule["scope"] == "process" else "设计/已确认"
             ttk.Label(self.form, text=f"{label}\n{prefix} · {rule['field']}",
-                      wraplength=270).grid(row=row, column=0, sticky="w", pady=7)
-            ttk.Entry(self.form, textvariable=value, width=12).grid(row=row, column=1, padx=8)
+                       style="CardHint.TLabel", wraplength=190).grid(row=row, column=0, sticky="w", pady=7)
+            ttk.Entry(self.form, textvariable=value, width=8).grid(row=row, column=1, sticky="ew", padx=8)
 
     def run(self):
         if any(k in self.tasks.pending for k in ("smt-analysis","smt-profile","smt-bom-import","pcb-analysis","gerber-analysis")):
@@ -543,22 +548,26 @@ class SMTPanel(ttk.Frame):
                 **supplement_args)
 
         def complete(result):
-            if self.on_stage:
-                self.on_stage("smt_done")
             if revision == self._revision and not self.get_block_reason():
                 self.last_result = result
                 result["_linked_stat_signature"] = [(row["path"], Path(row["path"]).stat().st_size, Path(row["path"]).stat().st_mtime_ns)
                                                      for row in result.get("linked_source_fingerprints", [])]
                 self._evidence_signature = result.get("_source_signature")
                 self._render_result(result, revision)
+                if self.on_stage:
+                    self.on_stage("smt_done")
             else:
                 self.summary.set("SMT 分析期间输入已变化，已丢弃过期结果，请重新分析")
             self._result_changed()
 
         if self.on_stage:
             self.on_stage("smt_start")
+        def failed(error):
+            if self.on_stage and revision == self._revision:
+                self.on_stage("smt_failed")
+            messagebox.showerror("SMT 分析失败", error, parent=self.winfo_toplevel())
         self.tasks.submit("smt-analysis", compute, complete,
-                          lambda error: messagebox.showerror("SMT 分析失败", error, parent=self.winfo_toplevel()),
+                          failed,
                           self._result_changed)
 
     def capture_analysis(self):

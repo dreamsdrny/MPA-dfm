@@ -1,0 +1,24 @@
+{
+  "hole_process_rules": {
+    "source": "",
+    "large_hole_min_mm": null,
+    "large_hole_diameter_compensation_mm": null,
+    "inner_copper_min_mm": null,
+    "profile_copper_min_mm": null,
+    "overlap_policy": null,
+    "allow_stacked": null,
+    "stacked_connection_layers": []
+  },
+  "drills": {},
+  "odb_hole_attributes": {},
+  "_instructions": [
+    "树脂via到非塞孔大孔的建议下限固定为15mil孔中心距（0.381mm），不是孔边距。",
+    "其他值必须填写文件中的真实工艺规则和source，不明留null。",
+    "large_hole_diameter_compensation_mm为直径增量，不是单边补偿。已补偿的NC输入不能再重复补偿。",
+    "Gerber配套Excellon：drills按实际文件相对路径填写；hole_attributes按原始孔索引填kind(via/pin)、resin_filled(true/false)、is_large(true/false)。",
+    "ODB++：odb_hole_attributes按原始层名:图元索引填写上述属性，不按最近坐标猜身份。",
+    "overlap_policy可填forbid_shared_volume或review；allow_stacked和stacked_connection_layers仅采用文件明确的叠孔政策。",
+    "将内容合入同版dfm_geometry.json。BRD补充配置需放在带BRD SHA256的geometry_options内。",
+    "缺孔坐标/跨度/塞孔身份/内层铜网络或文件规则时保留未判定，不能作为全板放行。"
+  ]
+}

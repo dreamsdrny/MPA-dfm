@@ -63,13 +63,34 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
                "factory": request.factory}
     if request.auto_manufacturing:
         from src.manufacturing_pipeline import analyze_brd_manufacturing
+        partial_options = {"allow_partial_sources": True} if request.allow_partial_sources else {}
         result = analyze_brd_manufacturing(
             request.brd_path, design, **options, editor_path=request.editor_path,
             odb_exporter=request.odb_exporter, geometry_options=geometry_options,
             design_unit=request.design_unit, coordinate_dir=request.coordinate_dir,
-            out_dir=request.output_dir, timeout=request.timeout, progress=progress)
+            out_dir=request.output_dir, timeout=request.timeout, progress=progress, **partial_options)
     else:
         result = _analyze_external(request, design, options, geometry_options)
+
+    if capability_fingerprint(request.factory) != rule_hash or result.get("rule_sha256") != rule_hash:
+        raise ValueError("PCB 能力 YAML 在分析期间发生变化，请重新分析")
+
+    # Explicit external sources are independently checked in native mode too.
+    external_options = (load_geometry_data(request.geometry_data, request.brd_path) if request.geometry_data else None)
+    if request.auto_manufacturing and request.gerber_dir:
+        external_request = replace(request, auto_manufacturing=False, auto_gerber=False, odb_path="")
+        external = _analyze_external(external_request, design, options, external_options)
+        for key in ("items", "issues", "problem_locations", "geometry_coverage", "geometry_requirements", "gerber_errors", "hole_measurements"):
+            result.setdefault(key, []).extend(external.get(key, []))
+        result.setdefault("release_blockers", []).append("已检查外部Gerber；与BRD版本/原点一致性仍需核实")
+        result["external_gerber_result"] = external
+    if request.auto_manufacturing and request.odb_path:
+        from src.odb_dfm import analyze_odb
+        from src.application.source_bundle import attach_objects
+        objects = analyze_odb(request.odb_path, step=request.odb_step, geometry_options=external_options,
+                              preview_path=Path(mkdtemp(prefix="mpa-external-odb-")) / "ODB_preview.html")
+        result = attach_objects(result, objects, request.design_unit)
+        result.setdefault("release_blockers", []).append("已检查外部ODB++；与BRD版本/原点一致性仍需核实")
 
     # 原生、外部 ODB++、外部 Gerber 都必须通过相同的末端检查。
     require_brd_signature(request.brd_path, expected)
@@ -86,6 +107,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
                                             if source["path"] not in {item["path"] for item in sources}]
     result["analyzed_at"] = datetime.now().isoformat(timespec="seconds")
     result["analysis_mode"] = ("native" if request.auto_manufacturing else
+                                "external_gerber_odb" if request.odb_path and request.gerber_dir else
                                 "external_odb" if request.odb_path else "external_gerber")
     if native is not None:
         from src.pcb_locations import component_coordinates
@@ -112,14 +134,14 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
 def _input_fingerprints(request, geometry_options=None):
     from src.design_inputs.coordination import source_fingerprint
     paths = [request.geometry_data, request.coordinate_dir]
+    paths += [request.odb_path, request.gerber_dir]
     if not request.auto_manufacturing:
-        paths += [request.odb_path or (request.gerber_dir if not request.auto_gerber else "")]
         # Explicit JSON and folder-local dfm_geometry.json can point at an NC
         # directory outside the Gerber folder. Both contribute to the result.
         if not geometry_options and request.geometry_data:
             from src.pcb_geometry_data import load_geometry_data
             geometry_options = load_geometry_data(request.geometry_data, request.brd_path)
-        if not request.odb_path:
+        if request.gerber_dir or not request.odb_path:
             folder = request.gerber_dir if not request.auto_gerber else ""
             drill = _drill_source(folder, geometry_options)
             if drill:
@@ -166,7 +188,7 @@ def _drill_source(folder, geometry_options):
 
 
 def verify_analysis_sources(result):
-    if result.get("analysis_mode") == "gerber_only":
+    if result.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb"):
         from src.infrastructure.snapshots import verify_sources
         verify_sources(result.get("input_fingerprints", []))
         if capability_fingerprint(result["factory"]) != result.get("rule_sha256"):
@@ -194,18 +216,33 @@ def verify_analysis_sources(result):
 
 
 def _analyze_external(request, design, options, geometry_options):
+    # BRD supplements accept the same Gerber file/archive formats as standalone
+    # import, while fingerprints remain bound to the durable original input.
+    if request.gerber_dir and not Path(request.gerber_dir).is_dir() and not request.auto_gerber:
+        from src.adapters.gerber_input import staged_gerbers
+        with staged_gerbers(request.gerber_dir) as folder:
+            result = _analyze_external_folder(replace(request, gerber_dir=str(folder)), design, options, geometry_options)
+            result["gerber_folder"] = str(Path(request.gerber_dir).resolve())
+            result["analysis_fingerprints"] = []  # staged directory no longer exists; original is hashed by caller
+            result.setdefault("release_blockers", []).append("外部Gerber归档与BRD版本/坐标尚未验证，禁止自动叠加")
+            return result
+    return _analyze_external_folder(request, design, options, geometry_options)
+
+
+def _analyze_external_folder(request, design, options, geometry_options):
     from src.pcb_geometry_data import ensure_geometry_folder
     from src.pcb_locations import attach_locations
-    bundle = (None if request.odb_path else
+    bundle = (None if request.odb_path and not request.gerber_dir else
               ensure_geometry_folder(request.brd_path, request.gerber_dir,
                                      request.editor_path, force_export=request.auto_gerber))
     result = analyze_design(design, **options)
     result = attach_locations(result, request.brd_path, design_unit=request.design_unit,
                               extra_dirs=[request.coordinate_dir] if request.coordinate_dir else [])
-    if request.odb_path:
+    if request.odb_path and not request.gerber_dir:
         from src.odb_dfm import analyze_odb, attach_odb_result
         preview_dir = Path(mkdtemp(prefix="evan-odb-dfm-"))
         objects = analyze_odb(request.odb_path, step=request.odb_step,
+                               geometry_options=geometry_options,
                               object_rules=(geometry_options or {}).get("object_rules"),
                               preview_path=preview_dir / "ODB_DFM_preview.html")
         if design.get("layer_count") and objects["copper_layer_count"] != design["layer_count"]:
@@ -230,7 +267,24 @@ def _analyze_external(request, design, options, geometry_options):
             or (drill_before and source_fingerprint(drill_path) != drill_before)):
         raise ValueError("Gerber 在分析期间变化，请重新分析")
     result = attach_gerber_result(result, geometry, request.design_unit)
+    # External manufacturing inputs were not exported by this run. A BRD
+    # native object's flags do not certify this other file's coordinate origin.
+    for row in result.get("problem_locations", []):
+        if row.get("source") in {r.get("source") for r in geometry.get("checks", [])}:
+            row.pop("command", None)
+            row["brd_alignment"] = False
+    result.setdefault("release_blockers", []).append("外部制造资料与BRD版本/坐标未自动验证；问题坐标仅按自身来源核对")
     result["analysis_fingerprints"] = [exported_before] + ([drill_before] if drill_before else [])
     preview_dir = Path(mkdtemp(prefix="evan-gerber-preview-"))
     result["gerber_preview"] = write_preview(geometry, str(preview_dir / "DFM_Gerber_preview.html"))
+    if request.odb_path:
+        from src.odb_dfm import analyze_odb
+        from src.application.source_bundle import attach_objects
+        objects = analyze_odb(request.odb_path, step=request.odb_step, geometry_options=geometry_options,
+                              object_rules=(geometry_options or {}).get("object_rules"),
+                              preview_path=preview_dir / "ODB_DFM_preview.html")
+        if design.get("layer_count") and objects["copper_layer_count"] != design["layer_count"]:
+            raise ValueError("ODB++铜层数与BRD不一致")
+        result = attach_objects(result, objects, request.design_unit)
+        result.setdefault("release_blockers", []).append("BRD/Gerber/ODB++版本与原点一致性未自动证明，分别检查，不自动叠加")
     return result

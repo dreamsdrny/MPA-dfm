@@ -21,7 +21,8 @@ def _issue_rows(result):
     for row in (result or {}).get("problem_locations", []) or (result or {}).get("issues", []):
         rows.append(dict(x_mm=row.get("x_mm"), y_mm=row.get("y_mm"), item=row.get("item") or row.get("rule"),
                          layer=row.get("layer") or row.get("side"), status=row.get("status"),
-                         measured=row.get("measured") or row.get("design"), required=row.get("required") or row.get("capability"),
+                         measured=row["measured"] if "measured" in row else row.get("design"),
+                         required=row["required"] if "required" in row else row.get("capability"),
                          unit=row.get("unit", "mm")))
     return rows
 
@@ -49,14 +50,16 @@ def gerber_view(source_path, issues=()):
             if film["role"] == "unknown" or film["geometry"].is_empty:
                 warnings.append(f"{path.name}: 图层角色未识别或图形为空，未绘制")
                 continue
-            layers.append(dict(name=path.name, role=film["role"], side=film.get("side", ""),
+            member = path.relative_to(folder).as_posix()
+            layers.append(dict(name=member, role=film["role"], side=film.get("side", ""),
                                geometry=film["geometry"], objects=len(film.get("objects", [])),
-                               path=film["path"]))
+                               path=f"{sources[0]['path']}!/{member}"))
     verify_sources(sources)
     if not layers:
         raise ValueError("没有可绘制的 Gerber 图形：" + "；".join(warnings[:3]))
     model = build_view_model(layers, issues, source=sources[0]["path"], warnings=warnings,
-                             notes=["独立读取底片图形，仅用于查看；制程判定仍以分析结果为准"])
+                              notes=["独立读取底片图形，仅用于查看；制程判定仍以分析结果为准"])
+    model["input_fingerprints"] = sources
     return dict(model=model, source=sources[0]["path"], fingerprints=sources, warnings=warnings)
 
 
@@ -95,6 +98,7 @@ def odb_view(path, step=None, issues=(), aligned=None):
     model = build_view_model(layers, issues, source=sources[0]["path"], warnings=warnings, notes=notes)
     model["steps"] = list(data.get("steps", []))
     model["selected_step"] = data.get("selected_step", "")
+    model["input_fingerprints"] = sources
     return dict(model=model, source=sources[0]["path"], fingerprints=sources, warnings=warnings,
                 step=data.get("selected_step", ""), steps=model["steps"])
 
@@ -102,14 +106,62 @@ def odb_view(path, step=None, issues=(), aligned=None):
 def result_view(result, kind="gerber"):
     """分析完成后按同一批资料重建查看器图形，保证看到的是本轮判定用的文件。"""
     result = deepcopy(result or {})
+    from src.application.pcb_workflow import verify_analysis_sources
+    def verify_snapshot():
+        if result.get("factory"):
+            verify_analysis_sources(result)
+        for key in ("input_fingerprints", "analysis_fingerprints"):
+            verify_sources([r for r in result.get(key, []) if not r.get("missing")])
+        if result.get("manufacturing_export"):
+            from src.adapters.manufacturing_export import verify_export_manifest
+            verify_export_manifest(result["manufacturing_export"])
+    verify_snapshot()
+    # Multiple independent sources must not have each other's issue markers
+    # painted onto an unverified coordinate system. Filter by durable source.
+    locations = result.get("problem_locations", [])
+    objects = result.get("odb_object_result") or {}
+    odb_source = (objects.get("input") or {}).get("path", "")
+    if odb_source and result.get("analysis_mode") != "odb_only":
+        def from_odb(row):
+            source = str(row.get("source", "")).replace("\\", "/")
+            base = str(odb_source).replace("\\", "/")
+            return source == base or source.startswith(base + "/") or source.startswith(base + "!")
+        result["problem_locations"] = [r for r in locations if from_odb(r) == (kind == "odb")]
+        result["issues"] = []  # no fallback to unfiltered mixed issues
     issues = _issue_rows(result)
     if kind == "odb":
         objects = result.get("odb_object_result") or {}
         source = (objects.get("input") or {}).get("path", "")
         if not source:
             raise ValueError("本轮没有 ODB++ 对象资料")
-        return odb_view(source, issues=issues, aligned=result.get("odb_alignment_confirmed"))
+        payload = odb_view(source, step=objects.get("selected_step"), issues=issues,
+                           aligned=result.get("odb_alignment_confirmed"))
+        verify_snapshot()
+        return payload
     source = result.get("gerber_folder") or result.get("input_gerber") or ""
     if not source or not Path(source).exists():
         raise ValueError("本轮没有可读回的 Gerber 目录；请先执行 PCB 分析或导入 Gerber")
-    return gerber_view(source, issues=issues)
+    payload = gerber_view(source, issues=issues)
+    verify_snapshot()
+    return payload
+
+
+def verify_view_sources(payload):
+    verify_sources(payload["fingerprints"])
+
+
+def view_source_stats(records):
+    """Cheap UI invalidation only; full hashes are verified by the render worker."""
+    rows = []
+    try:
+        for source in records:
+            path = Path(source["path"])
+            paths = [path] if path.is_file() else sorted(path.rglob("*")) if path.is_dir() else None
+            if paths is None:
+                return None
+            for child in paths:
+                stat = child.stat()
+                rows.append((str(child), stat.st_size, stat.st_mtime_ns))
+    except OSError:
+        return None
+    return rows

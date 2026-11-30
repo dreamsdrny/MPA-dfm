@@ -31,10 +31,10 @@ COLORS = {
     "row_alt": "#F8FAFC",
 }
 LIGHT_COLORS = dict(COLORS)
-DARK_COLORS = dict(LIGHT_COLORS, bg="#111827", card="#1F2937", border="#374151", text="#E5E7EB",
-    muted="#AAB5C5", faint="#8795AB", primary="#3B82F6", primary_dark="#93C5FD",
-    primary_soft="#253A5B", success="#4ADE80", warn="#FBBF24", danger="#F87171",
-    status_bg="#263247", row_alt="#273449", log_bg="#0B1220", log_fg="#CBD5E1")
+DARK_COLORS = dict(LIGHT_COLORS, bg="#0F1419", card="#161D25", border="#29343F", text="#E6EDF3",
+    muted="#A7B4C2", faint="#7B8896", primary="#4C8DFF", primary_dark="#85B1FF",
+    primary_soft="#1B2C44", success="#3FB950", warn="#D29922", danger="#F0554D",
+    status_bg="#131A21", row_alt="#1B242E", header="#111820", log_bg="#0B1220", log_fg="#CBD5E1")
 
 
 def set_color_mode(mode):
@@ -198,11 +198,36 @@ def apply_theme(root) -> ttk.Style:
 
     style.configure(".", background=bg, foreground=text, font=f["ui"],
                     bordercolor=border, focuscolor=COLORS["primary"])
+    style.configure("TFrame", relief="flat", borderwidth=0)
+    style.configure("TLabel", relief="flat", borderwidth=0)
 
     # ---- 基础容器 ----
     style.configure("TFrame", background=bg)
     style.configure("Card.TFrame", background=card)
     style.configure("Header.TFrame", background=COLORS["header"])
+    style.configure("Sidebar.TFrame", background=COLORS["header"])
+    style.configure("Brand.TLabel", background=COLORS["header"], foreground=COLORS["header_text"],
+                    font=(f["ui"][0], 15, "bold"))
+    style.configure("NavSection.TLabel", background=COLORS["header"], foreground=COLORS["header_muted"],
+                    font=f["small"])
+    style.configure("Nav.TButton", background=COLORS["header"], foreground=COLORS["header_muted"],
+                    anchor="w", padding=(14, 9), borderwidth=0, font=f["ui"])
+    style.map("Nav.TButton", background=[("active", COLORS["primary_soft"])],
+              foreground=[("active", COLORS["primary"])])
+    style.configure("Active.Nav.TButton", background=COLORS["primary_soft"], foreground=COLORS["primary"],
+                    font=f["ui_bold"])
+    style.map("Active.Nav.TButton", background=[("active", COLORS["primary_soft"])])
+    style.configure("PageTitle.TLabel", background=card, foreground=text, font=(f["ui"][0], 13, "bold"))
+    style.configure("SectionNav.TButton", background=card, foreground=muted,
+                    padding=(20, 9), borderwidth=0, font=f["ui"])
+    style.map("SectionNav.TButton", background=[("active", COLORS["row_alt"])],
+              foreground=[("active", COLORS["primary"])])
+    style.configure("Selected.SectionNav.TButton", background=COLORS["primary_soft"],
+                    foreground=COLORS["primary_dark"], font=f["ui_bold"])
+    style.configure("Chip.TLabel", background=COLORS["row_alt"], foreground=muted, padding=(12, 8))
+    style.configure("TButton", background=COLORS["row_alt"], foreground=text, padding=(12, 7),
+                    borderwidth=1, bordercolor=border, relief="flat")
+    style.map("TButton", background=[("active", COLORS["primary_soft"])], foreground=[("disabled", COLORS["faint"])])
 
     # ---- 文字 ----
     style.configure("TLabel", background=bg, foreground=text)
@@ -231,8 +256,8 @@ def apply_theme(root) -> ttk.Style:
     style.map("Primary.TButton",
               background=[("active", COLORS["primary_dark"]),
                           ("pressed", COLORS["primary_dark"]),
-                          ("disabled", "#A9B8D8")],
-              foreground=[("disabled", "#F1F5F9")])
+                          ("disabled", COLORS["row_alt"])],
+              foreground=[("disabled", COLORS["faint"])])
 
     style.configure("Secondary.TButton", background=COLORS["primary_soft"],
                     foreground=COLORS["primary_dark"], font=f["ui"],
@@ -293,13 +318,28 @@ def apply_theme(root) -> ttk.Style:
 
     # ---- 选项卡 ----
     style.configure("TNotebook", background=bg, borderwidth=0, tabmargins=(0, 0, 0, 0))
+    style.configure("TNotebook", lightcolor=border, darkcolor=border, bordercolor=border)
     style.configure("TNotebook.Tab", background=COLORS["status_bg"], foreground=muted,
-                    font=f["ui"], padding=(18, 8), borderwidth=0)
+                    font=f["ui"], padding=(18, 8), borderwidth=0,
+                    lightcolor=border, darkcolor=border, bordercolor=border)
     style.map("TNotebook.Tab",
               background=[("selected", card)],
               foreground=[("selected", COLORS["primary_dark"])])
 
     # ---- 分隔线 ----
+    # Theme changes reset element layouts. Keep sidebar as the sole selector.
+    style.layout("Workspace.TNotebook.Tab", [])
+    style.configure("Workspace.TNotebook", borderwidth=0, tabmargins=0)
+    style.layout("Workspace.TNotebook", [("Notebook.client", {"sticky": "nswe", "border": 0})])
+    style.layout("TopWorkspace.TNotebook.Tab", [])
+    style.configure("TopWorkspace.TNotebook", borderwidth=0, tabmargins=0)
+    style.layout("TopWorkspace.TNotebook", [("Notebook.client", {"sticky": "nswe", "border": 0})])
+    style.configure("Treeview", relief="flat", lightcolor=border, darkcolor=border)
+    style.configure("TPanedwindow", background=bg)
+    style.configure("Vertical.TScrollbar", troughcolor=bg, borderwidth=0,
+                    lightcolor=bg, darkcolor=bg, arrowsize=10)
+    style.configure("Horizontal.TScrollbar", background=COLORS["border"], troughcolor=bg,
+                    borderwidth=0, lightcolor=bg, darkcolor=bg, arrowsize=10)
     style.configure("Card.TSeparator", background=border)
     for name, color in (("Running", COLORS["success"]), ("Complete", COLORS["primary"]),
                         ("Idle", COLORS["faint"])):
