@@ -24,12 +24,14 @@
 | 实际几何 / 对象检查 | Gerber、NC Drill、ODB++ 的铜层几何与对象检查，记录测量值、来源、覆盖缺口 |
 | SMT 能力分析 | 设计值与产线过程值分离，支持供应商能力 YAML、内部基线对比和已确认对象轮廓检查 |
 | PCB → SMT 自动资料链 | 关联后台引脚/焊盘/过孔/走线、占位轮廓和 BOM/Gerber；精确位号、DNP、冲突与分面完整性检查 |
-| 制造资料协同 | Gerber / ODB++ 与 BOM / Placement 双向核对，保留双方原记录和版本差异 |
+| 制造资料协同 | BOM 仅对当前 `.brd` 哈希绑定的原生器件清单核对；Gerber / ODB++ 提供独立制造几何，不替代 BRD 器件依据 |
 | 报告输出 | XLSX / CSV / TXT / JSON，包含结论、逐项能力、问题坐标、器件坐标、来源和覆盖状态 |
 | Allegro 联动 | PCB 分析后台 extracta 提取坐标和逐层铜厚，不打开 Editor；显式定位/高亮才启动只读 PCB Editor |
 | Checklist / BRD 审查 | 兼容入口提供 Checklist 自动填写、八大类 BRD 审查与资料库（`store-brd` / `store-bom`）配对 |
 
 分析结论遵循 `fail > review > pass`：缺数据、未确认工艺、部分几何覆盖都不自动放行。`geometry_complete=False` 表示当前几何算法尚未覆盖全板，不能把“任务完成”当成制造通过。
+
+BOM 对 BRD 的版本绑定、附件制造字段实际检查范围、显式生产量测合同及剩余缺口，见 [docs/BRD_BOM_MANUFACTURING_CHECKS.md](docs/BRD_BOM_MANUFACTURING_CHECKS.md)。
 
 R7 统一检查状态、逐层成品铜厚确认、PCB/Gerber/BOM → SMT 操作及补充列见 [docs/PCB_SMT_R7.md](docs/PCB_SMT_R7.md)。
 
@@ -134,7 +136,7 @@ SMT新增能力及交付说明：[多报告增量 R11](docs/SMT_MULTI_REPORT_R11
 审计后源码修复：[R17 结果一致性、坐标成员、查看器与报告](docs/AUDIT_FIXES_R17.md)。修正占位覆盖误计、状态丢失、装配失败摘要、跨阈值串坐标、滚轮低清循环/透明层、显式导入用途、单一定时器与页签导航；完整坐标明细不再截断。尚未重打包，旧交付仍为原版。R15/R16 上述历史效果说明以审计和 R17 验证边界为准。
 界面重构：[R18 侧栏工作台与嵌入式版图](docs/WORKSPACE_VISUAL_R18.md)。参考 Qiao 界面的页面组织，集中数据源/执行/报告入口，参数与问题分离，新增隔离的合成演示板；截图和动图见 `output/r18_ui/final_demo/`。保留原有算法与放行门槛，尚未重打包 EXE。
 当前版本：[R19 白色原始 MPA 对比布局与孔工艺](docs/CLASSIC_WHITE_HOLE_PROCESS_R19.md)。恢复左设置/右原始不符合项，保留R18代码；新增树脂via→非塞孔大孔15mil**中心距**、直径补偿后孔边距、内层孔铜距及盲埋孔跨度复核，文件规则缺失不判通过。
-最新交付：[MPA-DFM.0.0.2 BRD读取后自动Gerber与比对](docs/BRD_AUTO_GERBER_0_0_2.md)。成功读取BRD后自动后台提取、原生导出Gerber/制造资料并比对；数据源显示本轮目录与失败原因。程序`delivery/MPA-DFM.0.0.2_AutoGerber_20261130/MPA-DFM.0.0.2.exe`，ZIP同目录旁，交付仅EXE。真实导出需本机Cadence工具/许可及Artwork定义；缺资料不放行。保留[Flex缺铜层修复](docs/FLEX_VIA_FIX_0_0_2.md)、[多资料/BOM和内置授权](docs/MULTI_SOURCE_SINGLE_FILE.md)、GUI及R19孔工艺；历史交付不覆盖。
+最新交付：[MPA-DFM.0.0.2 BOM对BRD与制造检查补齐](docs/BRD_BOM_MANUFACTURING_CHECKS.md)。BOM只使用当前BRD哈希绑定的原生器件清单，不以ODB++/对象JSON替代；补齐NC孔径/孔环证据和阻焊、丝印、单板/成型边、测试焊盘、覆盖膜及显式生产量测检查，未知/部分范围仍不放行。程序`delivery/MPA-DFM.0.0.2_BRD-BOM_Checks_20261130/MPA-DFM.0.0.2.exe`，ZIP同目录旁；示例另有可选ZIP，主包仍只有EXE。保留[审计F01–F10修复](docs/AUDIT_FIX_F01_F10.md)、自动BRD导出、Flex修复、独立ODB++制造检查、R19和内置授权；不修改客户设计、不覆盖历史交付。
 
 - 当前不提供完整的全网表跨层开短路证明、完整最小线宽骨架、全部焊盘栈 / 公差 / 装配可达性检查。
 - 未确认的孔工艺、制造资料对齐、供应商门槛或缺数据项一律阻止自动放行。
