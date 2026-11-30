@@ -38,15 +38,16 @@ def test_gerber_odb_bom_all_contribute_without_cross_file_alignment(tmp_path):
                              odb_path=str(odb), bom_path=str(bom))
     assert result["analysis_mode"] == "gerber_odb"
     assert {row.get("source") for row in result["items"]} >= {"BOM", "ODB++", "Gerber"}
-    assert result["bom_analysis"]["cad_total"] == 2
-    assert any(r["status"] == "fail" for r in result["bom_findings"])
+    assert result["bom_analysis"]["brd_total"] == 0  # ODB++ is never the BRD component authority
+    assert result["bom_analysis"]["matched"] == 0
+    assert all(r["status"] == "review" for r in result["bom_findings"])
     assert any("版本" in r for r in result["release_blockers"])
     assert not result["releasable"]
     assert any(r["rule"] == "object_pad_spacing" for r in result["geometry_coverage"])
     export_report("pcb", tmp_path / "all.xlsx", pcb=result)
     from openpyxl import load_workbook
     wb = load_workbook(tmp_path / "all.xlsx")
-    assert {"BOM与CAD核对", "BOM核对问题"} <= set(wb.sheetnames)
+    assert {"BOM与BRD器件核对", "BOM核对问题"} <= set(wb.sheetnames)
     wb.close()
 
 
@@ -95,19 +96,21 @@ def test_brd_partial_no_native_geometry_cannot_release(tmp_path):
     assert any(r["rule"] == "manufacturing_geometry_unavailable" for r in result["geometry_coverage"])
 
 
-def test_brd_inventory_remains_authoritative_but_odb_bom_is_also_checked(tmp_path):
+def test_brd_inventory_remains_authoritative_and_odb_bom_is_not_checked(tmp_path):
     from src.application.source_bundle import attach_bom
     from src.dfm_engine import analyze_design
     odb = tmp_path / "job.zip"
     odb_job(odb)
     bom = tmp_path / "bom.csv"
     bom.write_text("refdes,part_number,footprint,side,dnp\nR1,A,0402,TOP,false\n", encoding="utf-8")
-    design = {"_native_payload": {"components": [dict(refdes="R1", footprint="0402", side="TOP", part_number="A")]}}
+    from tools.brd_bom_fixtures import bound_design
+    design = bound_design(tmp_path, [dict(refdes="R1", footprint="0402", side="TOP", part_number="A")])
     result = attach_bom(analyze_design({}), str(bom), design, odb_path=str(odb))
     assert result["bom_analysis"]["cad_total"] == 1
-    assert result["bom_analysis"]["matched"] == 1
-    assert result["bom_odb_analysis"]["cad_total"] == 2
-    assert any(r["rule"].startswith("ODB++") for r in result["bom_findings"])
+    assert result["bom_analysis"]["matched"] == 0  # CAD DNP missing: identity exists, full attributes not verified
+    assert result["bom_analysis"]["rows"][0]["field_states"]["dnp"] == "missing"
+    assert "bom_odb_analysis" not in result
+    assert not any(r["rule"].startswith("ODB++") for r in result["bom_findings"])
 
 
 def test_multi_source_view_never_overlays_other_source_coordinates(tmp_path):
@@ -118,8 +121,10 @@ def test_multi_source_view_never_overlays_other_source_coordinates(tmp_path):
     odb_job(odb)
     info = import_gerber(gerber)
     result = run_independent(GerberAnalysisRequest(str(gerber), tuple(info["input_fingerprints"]), {"layer_count": 2, "copper_um": 35}), odb_path=str(odb))
-    result["problem_locations"] = [dict(item="ODB_ONLY", x_mm=1, y_mm=2, source=str(odb)+"/steps/pcb/top"),
-                                    dict(item="GERBER_ONLY", x_mm=3, y_mm=4, source=str(gerber)+"/board.gtl")]
+    odb_id = result["primary_odb_source_id"]
+    gerber_id = result["primary_gerber_source_id"]
+    result["problem_locations"] = [dict(item="ODB_ONLY", x_mm=1, y_mm=2, source=str(odb)+"/steps/pcb/top", source_id=odb_id, coordinate_frame_id=odb_id),
+                                    dict(item="GERBER_ONLY", x_mm=3, y_mm=4, source=str(gerber)+"/board.gtl", source_id=gerber_id, coordinate_frame_id=gerber_id)]
     for kind, expected in (("gerber", "GERBER_ONLY"), ("odb", "ODB_ONLY")):
         view = result_view(result, kind)
         assert [r["label"] for r in view["model"]["issues"]] == [expected]

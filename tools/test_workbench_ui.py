@@ -102,7 +102,9 @@ class WorkbenchUI(unittest.TestCase):
                 self.dialog._run()
                 self.wait(lambda: not self.dialog.tasks.pending)
                 source.assert_called_once()
-                self.assertEqual(source.call_args.kwargs["force_export"], checked)
+                # F06: an explicitly selected supplemental set is never replaced
+                # by another export, regardless of the native re-export option.
+                self.assertEqual(source.call_args.kwargs["force_export"], False)
                 geometry.assert_called_once()
                 self.assertTrue(self.dialog.last_result["geometry_executed"])
                 self.assertTrue(self.dialog.results.geometry_tree.get_children())

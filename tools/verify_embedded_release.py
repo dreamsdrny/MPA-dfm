@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--flex-vias", action="store_true", help="Run 0.0.2 Flex/NC fallback regression")
     parser.add_argument("--brd-auto", action="store_true", help="Run automatic BRD export/compare regression")
+    parser.add_argument("--audit-fixes", action="store_true", help="Run F01-F10 synthetic acceptance")
+    parser.add_argument("--brd-bom", action="store_true", help="Run BRD-only BOM and manufacturing checks acceptance")
     args = parser.parse_args()
     exe, out = args.exe.resolve(), args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -73,6 +75,10 @@ def main():
             flags.append("flex-vias")
         if args.brd_auto:
             flags.append("brd-auto")
+        if args.audit_fixes:
+            flags.append("audit-fixes")
+        if args.brd_bom:
+            flags.append("brd-bom")
         for flag in flags:
             target = out / (flag + ".json")
             process = subprocess.run([str(test_exe), "--check-" + flag, str(target)], env=env, cwd=runtime, timeout=180)

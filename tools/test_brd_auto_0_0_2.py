@@ -45,7 +45,7 @@ def test_brd_read_auto_exports_native_files_and_compares_once(ui, tmp_path, boar
     with patch("src.gerber_export.export_brd_gerbers", side_effect=export) as artwork, \
             patch("src.manufacturing_export._run", side_effect=fake_run):
         load_board(dialog, case, board)
-        assert dialog.run_button.instate(("disabled",))  # queued or running
+        assert dialog.last_result is not None or dialog.run_button.instate(("disabled",))  # queued/running or already finished
         case.wait(lambda: dialog.last_result is not None and not dialog.tasks.pending, timeout=20)
         assert artwork.call_count == 1
     result = dialog.last_result
