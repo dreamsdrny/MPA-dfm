@@ -79,7 +79,8 @@ def test_combined_summary_contains_smt_object_crop(tmp_path):
         dict(refdes="R2",side="TOP",boundary="place_bound",outline=[[1.1,0],[2,0],[2,2],[1.1,2]])])
     wb=build_combined_workbook(pcb_fixture(tmp_path),smt)
     assert "Issue summary" in wb.sheetnames
-    assert "PCB_Issue summary" in wb.sheetnames
+    assert "PCB_Issue summary" not in wb.sheetnames
+    assert "SMT_Issue summary" not in wb.sheetnames
     assert len(wb["Issue summary"]._images)>=2
     wb.save(tmp_path / "combined.xlsx")
     wb.close()

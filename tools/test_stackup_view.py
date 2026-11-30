@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tools.tk_env import tk_unavailable
+
 import tkinter as tk
 
 from src.domain.stackup_visual import COPPER, build_visual
@@ -54,6 +56,8 @@ def panel():
     try:
         root = tk.Tk()
     except tk.TclError as exc:
+        if not tk_unavailable(exc):
+            raise
         pytest.skip(f"Tcl/Tk 初始化资源不可用：{exc}")
     root.withdraw()
     with patch("src.ui.prefs.load_prefs", return_value={}):

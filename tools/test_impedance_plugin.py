@@ -288,7 +288,7 @@ def test_integrated_main_window_selects_native_tab():
         pytest.skip(str(exc))
     try:
         with patch("src.ui.prefs.load_prefs", return_value={}), patch("src.ui.prefs.save_prefs"):
-            dialog = DFMDialog(root, standalone=True)
+            dialog = DFMDialog(root, standalone=True, auto_process_brd=False)
         dialog.trace_filter_button.invoke()
         assert dialog.workbench.select() == str(dialog.impedance_panel)
         assert set(dialog.impedance_panel.inputs) == {"layer", "width", "spacing"}

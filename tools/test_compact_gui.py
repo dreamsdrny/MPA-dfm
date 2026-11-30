@@ -8,10 +8,16 @@ import pytest
 def ui():
     import tkinter as tk
     from src.ui.dfm_dialog import DFMDialog
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        from tools.tk_env import tk_unavailable
+        if tk_unavailable(exc):
+            pytest.skip(str(exc))
+        raise
     root.withdraw()
     with patch("src.ui.prefs.load_prefs", return_value={}), patch("src.ui.prefs.save_prefs"):
-        dialog = DFMDialog(root, standalone=True)
+        dialog = DFMDialog(root, standalone=True, auto_process_brd=False)
         yield dialog
         dialog._finish_close()
 
@@ -33,10 +39,8 @@ def test_main_window_is_fixed_and_settings_do_not_displace_body(ui):
         "分析条件", "设计信息", "叠构核对", "待补充"]
     assert [ui.results.nb.tab(tab, "text") for tab in ui.results.nb.tabs()][1] == "叠构剖面"
     assert ui.results.stackup_view is ui.params.stackup_view
-    assert not ui.settings_win.winfo_viewable()
-    ui._toggle_advanced()
-    assert ui.advanced_frame.winfo_manager() == "pack"
-    ui._toggle_advanced()
+    assert not hasattr(ui, "settings_win")
+    assert not hasattr(ui, "settings_button")
     assert not ui.advanced_frame.winfo_manager()
 
 
@@ -75,7 +79,7 @@ def test_long_status_cannot_expand_window_and_params_do_not_auto_open(ui):
 
 
 def test_large_analysis_keeps_bounds_at_small_and_normal_sizes(ui):
-    ui.workbench.select(ui.brd_body)
+    ui.workbench.navigate("issues")
     ui.win.deiconify()
     try:
         for width, height in ((800, 600), (1200, 800)):
@@ -91,7 +95,8 @@ def test_large_analysis_keeps_bounds_at_small_and_normal_sizes(ui):
             assert after[2] > 200 and after[3] > 200
             assert len(ui.results.tree.get_children()) == 100
             assert len(ui.results.location_tree.get_children()) == 100
-            assert ui.params.winfo_viewable() and ui.run_button.winfo_viewable()
+            assert ui.results.winfo_viewable() and ui.run_button.winfo_viewable()
+            assert ui.params.winfo_viewable() == ui._classic_layout  # R19 restores original side-by-side comparison
         ui.results.clear()
     finally:
         ui.win.withdraw()

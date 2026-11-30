@@ -69,10 +69,10 @@ def test_overall_capture_consumes_pcb_evidence_without_tk_worker_access():
                           native_extraction={},analyzed_design=deepcopy(request.design))
             calls.append("pcb");return result
         from src.application.overall_analysis import compute_smt_snapshot
-        def smt(snapshot,design,result):
+        def smt(snapshot,design,result,progress=None):
             calls.append("smt")
             assert result["input_brd_sha256"]==design["_brd_sha256"]
-            return compute_smt_snapshot(snapshot,design,result)
+            return compute_smt_snapshot(snapshot,design,result,progress=progress)
         with patch("src.application.brd_extraction.prepare_brd_data",return_value={}),\
              patch("src.ui.dfm_dialog.run_pcb_analysis",side_effect=pcb),\
              patch("src.application.overall_analysis.compute_smt_snapshot",side_effect=smt):
@@ -154,14 +154,18 @@ def test_overview_gerber_viewer_loads_real_films_and_renders(tmp_path):
         test.wait(lambda: ui.viewer_models["gerber"]["loaded"] is not None, timeout=25)
         state = ui.viewer_models["gerber"]
         assert "6 层" in state["status"].get() and state["pending"] is False
-        window = ui._open_viewer("gerber")
-        assert window is not None
-        view = window.viewer
+        opened=[]
+        real_show=ui._show_viewer
+        with patch.object(ui,"_show_viewer",side_effect=lambda *args: opened.append(real_show(*args))):
+            ui._open_viewer("gerber")
+            test.wait(lambda:bool(opened),timeout=25)
+        view=opened[0]
+        assert view is ui.viewer
+        assert ui.workbench.select() == str(ui.layout_page)
         test.wait(lambda: "mm/px" in view.scale_var.get(), timeout=25)
         assert view.model["layers"] and view._photo is not None
         # 查看器不假装是判定：状态文字必须说明“仅用于查看/简化”
         assert "查看" in view.status_var.get() or "简化" in view.status_var.get()
-        window.destroy()
         bad = tmp_path / "broken.gbr"
         bad.write_text("not gerber", encoding="ascii")
         ui._load_viewer("gerber", str(bad))

@@ -27,8 +27,13 @@ class WorkbenchUI(unittest.TestCase):
         self.prefs = patch("src.ui.prefs.load_prefs", return_value={})
         self.prefs.start()
         self.errors = []
+        # Never let a regression block the full suite behind a modal dialog.
+        # wait() asserts these errors, so failures remain visible and actionable.
+        error_dialog = patch("src.ui.dfm_dialog.messagebox.showerror", side_effect=lambda *args, **kw: self.errors.append(str(args)))
+        error_dialog.start()
+        self.addCleanup(error_dialog.stop)
         self.root.report_callback_exception = lambda *args: self.errors.append(args)
-        self.dialog = DFMDialog(self.root, standalone=True)
+        self.dialog = DFMDialog(self.root, standalone=True, auto_process_brd=False)
         # These tests exercise offline geometry workers, not licensed CAD launch.
         self.dialog.sync_editor.set(False)
         self.dialog.smt.auto_sources.set(False)  # Existing parameter-only fixtures do not exercise native object linking.
@@ -105,6 +110,7 @@ class WorkbenchUI(unittest.TestCase):
 
     def test_odb_objects_run_in_primary_pcb_workflow(self):
         self.import_board()
+        self.dialog.gerber_dir.set("")  # this contract deliberately exercises ODB-only external geometry
         from tools.test_pcb_object_checks import odb_job
         from src.odb_dfm import analyze_odb
         with tempfile.TemporaryDirectory() as folder:
@@ -128,6 +134,7 @@ class WorkbenchUI(unittest.TestCase):
 
     def test_one_click_native_pipeline_captures_inputs_and_runs_worker(self):
         self.import_board()
+        self.dialog.gerber_dir.set("")  # no explicitly imported supplemental Gerber in this native-only fixture
         self.dialog.auto_manufacturing.set(True)
         self.dialog.odb_exporter.set("configured-brd2odb.exe")
         from src.dfm_engine import analyze_design
@@ -310,9 +317,10 @@ class WorkbenchUI(unittest.TestCase):
                 beat_id[0] = self.root.after(10, beat)
         beat()
         with patch("src.services.pcb_analysis.analyze_design", side_effect=slow):
-            self.assertEqual(self.dialog.task_dot.itemcget(self.dialog._dot, "fill"), "#94A3B8")
+            from src.ui.theme import COLORS
+            self.assertEqual(self.dialog.task_dot.itemcget(self.dialog._dot, "fill"), COLORS["faint"])
             self.dialog._run()
-            self.assertEqual(self.dialog.task_dot.itemcget(self.dialog._dot, "fill"), "#2563EB")
+            self.assertEqual(self.dialog.task_dot.itemcget(self.dialog._dot, "fill"), COLORS["primary"])
             self.assertEqual(self.dialog.progress.cget("style"), "Running.Horizontal.TProgressbar")
             self.root.after(30, lambda: self.dialog.params.board_name.set("NEW"))
             self.wait(lambda: not self.dialog.tasks.pending)
@@ -415,7 +423,7 @@ class WorkbenchUI(unittest.TestCase):
         self.dialog.tree.selection_set(str(index))
         self.dialog.results._locate_capability()
         self.assertEqual(chosen, [point])
-        self.assertEqual(self.dialog.results.nb.index("current"), 1)
+        self.assertEqual(self.dialog.results.nb.select(), str(self.dialog.results.location_tab))
         self.root.update()
         self.assertEqual(str(self.dialog.results.open_point_button.cget("state")), "normal")
 
@@ -469,7 +477,7 @@ class WorkbenchUI(unittest.TestCase):
             self.assertEqual(self.dialog.run_button.cget("text"), "Analyze all · PCB + SMT")
             self.dialog.color_mode.set("Dark")
             self.dialog._apply_color_mode()
-            self.assertEqual(COLORS["bg"], "#111827")
+            self.assertEqual(COLORS["bg"], "#0F1419")
             self.dialog.language.set("中文")
             self.dialog._apply_language()
             self.assertEqual(self.dialog.run_button.cget("text"), "整体分析 · PCB + SMT")

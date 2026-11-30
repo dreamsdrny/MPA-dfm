@@ -19,7 +19,7 @@ from src.licensing import APP_ID, issue_license, public_bytes, sign_payload, wri
 from tools.release_support import license_dates, protect_key
 
 
-def prepare_config(output, key):
+def prepare_config(output, key, embedded=False):
     config = output / "config"
     config.mkdir(parents=True, exist_ok=True)
     for source in (ROOT / "config").rglob("*"):
@@ -31,7 +31,7 @@ def prepare_config(output, key):
             shutil.copy2(source, target)
     write_document(config / "license_policy.json", {
         "version": 1, "app_id": APP_ID, "public_key": base64.b64encode(public_bytes(key)).decode(),
-        "initialization_required": False})
+        "initialization_required": False, "embedded_release_required": embedded})
     files = [p for p in config.rglob("*") if p.is_file() and p.name != "integrity_manifest.json"]
     write_document(config / "integrity_manifest.json", sign_payload(create_manifest(output, files), key))
     return config
@@ -60,11 +60,21 @@ def strip_delivery_docs(output):
     return removed
 
 
+def build_name(value):
+    """A filename stem only; never permit output paths via the product name."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value) or value.lower().endswith(".exe"):
+        raise argparse.ArgumentTypeError("名称须为不带路径和.exe后缀的字母/数字/点/横线")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True)
     parser.add_argument("--admin", required=True, help="不得位于交付包内；保存DPAPI保护的发行私钥")
     parser.add_argument("--days", type=int, default=60)
+    parser.add_argument("--name", type=build_name, default="Evan_MPA_DFM", help="EXE文件名（不含.exe）")
+    parser.add_argument("--embedded", action="store_true", help="内置签名授权/发行信息，交付仅EXE")
     args = parser.parse_args()
     requested = Path(args.out).resolve()
     output, admin = unique_output(requested), Path(args.admin).resolve()
@@ -83,15 +93,32 @@ def main():
                                 serialization.NoEncryption())
         key_file.write_bytes(protect_key(raw))
     staging = admin / ("config-build-" + date.today().isoformat())
-    config = prepare_config(staging, key)
-    env = dict(os.environ, EVAN_CONFIG_DIR=str(config), EVAN_BUILD_NAME="Evan_MPA_DFM")
-    # 发行包保持稳定的 Evan_MPA_DFM.exe 名称，由独立的新目录实现“不覆盖历史”。
+    config = prepare_config(staging, key, args.embedded)
+    env = dict(os.environ, EVAN_CONFIG_DIR=str(config), EVAN_BUILD_NAME=args.name)
+    # Custom display names still get a freshly hash-bound license, never a
+    # renamed old EXE paired with an unrelated authorization.
     env.pop("EVAN_BUILD_STAMP", None)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm",
                     "--distpath", str(output), "--workpath", str(admin / "pyinstaller"),
                     str(ROOT / "MPA_DFM.spec")], cwd=ROOT, env=env, check=True)
-    exe = output / "Evan_MPA_DFM.exe"
+    exe = output / (args.name + ".exe")
     first, last = license_dates(days=args.days)
+    if args.embedded:
+        from src.application.version import BUILD_ID
+        from src.infrastructure.embedded_release import append_embedded_release
+        prefix_digest = checksums(exe)["sha256"]
+        license_doc = issue_license(key, APP_ID, first, last, target_sha256=prefix_digest)
+        release_doc = dict(product="Evan MPA-DFM", build_id=BUILD_ID, executable=exe.name,
+                           starts=first.isoformat(), expires=last.isoformat(), built_at=date.today().isoformat(),
+                           hash_basis="all executable bytes before signed release trailer")
+        append_embedded_release(exe, sign_payload(dict(kind="embedded_release", app_id=APP_ID,
+            executable_sha256=prefix_digest, executable_bytes=exe.stat().st_size,
+            license=license_doc, release=release_doc), key))
+        # Audit metadata belongs in the administrator directory, not beside EXE.
+        write_document(admin / "release-audit.json", dict(release_doc, final_sha256=checksums(exe)["sha256"]))
+        print(json.dumps(dict(directory=str(output), executable=exe.name, starts=str(first),
+                              expires=str(last), embedded=True, sha256=checksums(exe)["sha256"]), ensure_ascii=False))
+        return
     write_document(output / "license.json", issue_license(
         key, APP_ID, first, last, target_sha256=checksums(exe)["sha256"]))
     # 交付目录只放可执行程序和运行所需资料。说明书不随包分发：此前每版
@@ -99,12 +126,12 @@ def main():
     removed = strip_delivery_docs(output)
     if removed:
         print("已移除交付包内文档：" + ", ".join(removed))
-    shutil.copy2(ROOT / "templates" / "smt_bom_attributes.csv", output / "smt_bom_attributes.csv")
-    shutil.copy2(ROOT / "templates" / "assembly_rules.json",output/"assembly_rules.json")
+    # 规则/BOM 模板随 EXE 内置，由「模板…」按钮显式另存；交付目录不再放散文件。
     from src.application.version import BUILD_ID
     write_document(output / "release.json", {
         "product": "Evan MPA-DFM", "app_id": APP_ID, "license_days": args.days,
         "build_id": BUILD_ID,
+        "executable": exe.name,
         "starts": first.isoformat(), "expires": last.isoformat(),
         "built_at": date.today().isoformat(), "files": {
             p.relative_to(output).as_posix(): checksums(p) for p in output.rglob("*") if p.is_file()}})

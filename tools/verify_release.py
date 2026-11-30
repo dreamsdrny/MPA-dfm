@@ -121,7 +121,11 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     key = Ed25519PrivateKey.from_private_bytes(
         protect_key((Path(args.admin) / "issuer.dpapi").read_bytes(), decrypt=True))
-    exe_source = release / "Evan_MPA_DFM.exe"
+    metadata = json.loads((release / "release.json").read_text(encoding="utf-8"))
+    exe_name = metadata.get("executable", "Evan_MPA_DFM.exe")
+    if Path(exe_name).name != exe_name:
+        raise ValueError("release executable must be a filename")
+    exe_source = release / exe_name
     digest = checksums(exe_source)["sha256"]
     actual = json.loads((release / "license.json").read_text(encoding="utf-8"))
     last = date.today()
@@ -185,6 +189,16 @@ def main():
         assert viewer.get("overview_first_tab") == "项目总览" and sorted(viewer.get("viewer_entries")) == ["gerber", "odb"], viewer
         assert "mm/px" in viewer.get("rendered", ""), viewer
         results.append({"case": "viewer_gui", "returncode": process.returncode, **viewer})
+        gerber_output = evidence / "gerber_ui.json"
+        process = subprocess.run([str(exe), "--check-gerber-ui", str(gerber_output)],
+                                 cwd=work, env=env, timeout=180, check=False)
+        gerber = json.loads(gerber_output.read_text(encoding="utf-8"))
+        assert process.returncode == 0 and gerber.get("valid"), gerber
+        assert gerber.get("issue_grouping") and gerber.get("coverage_ledger"), gerber
+        assert gerber["coverage_counts_match"] and gerber["coverage_judged_match"], gerber
+        assert gerber["issue_pages"] == gerber["grouped_issues"] <= gerber["issues"], gerber
+        results.append({"case": "gerber_gui", "returncode": process.returncode,
+                        **{k: v for k, v in gerber.items() if k not in ("sheets",)}})
     write_document(evidence / "verification.json", {"results": results, "exe_sha256": digest})
     print(json.dumps(results, ensure_ascii=False, indent=2))
 

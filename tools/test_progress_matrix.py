@@ -3,6 +3,8 @@ import time
 
 import pytest
 
+from tools.tk_env import tk_unavailable
+
 from src.ui.progress_matrix import COMPLETE, ERROR, IDLE, PARTIAL, RUNNING
 
 
@@ -12,6 +14,8 @@ def root():
     try:
         window = tk.Tk()
     except tk.TclError as exc:
+        if not tk_unavailable(exc):
+            raise
         pytest.skip(f"Tcl/Tk 初始化资源不可用：{exc}")
     window.withdraw()
     yield window
@@ -62,7 +66,7 @@ def test_running_fills_only_completed_stages(root):
     assert shot["target"] == .25 and 0 < shot["filled"] <= 4
     view.advance("d")
     pump(root, .8)
-    assert view.snapshot()["target"] == .75
+    assert view.snapshot()["target"] == .5  # skipped c is not fabricated as completed
     close(view)
 
 

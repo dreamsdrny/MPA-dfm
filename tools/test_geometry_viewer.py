@@ -90,10 +90,18 @@ def test_result_view_uses_the_same_gerber_folder_as_the_analysis(tmp_path):
         result_view({"gerber_folder": ""}, "gerber")
 
 
+from tools.tk_env import tk_unavailable
+
+
 @pytest.fixture(scope="module")
 def viewer_root():
     import tkinter as tk
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        if not tk_unavailable(exc):
+            raise
+        pytest.skip(f"Tcl/Tk 初始化资源不可用：{exc}")
     root.withdraw()
     yield root
     root.destroy()
@@ -123,12 +131,12 @@ def test_viewer_renders_one_bitmap_and_drops_stale_frames(viewer_root):
     for _ in range(30):  # 连续缩放只应合并成少量请求，而不是排队 30 次重绘
         view._zoom(1.2)
     assert view._job is not None
-    pump(root, until=lambda: view.revision - before <= 4)
-    assert view.revision - before <= 4
+    pump(root, until=lambda: view._job is None)
+    assert view._requests.qsize() <= 1
     view._interactive = True
     view._request()
     stale = view.revision
-    view._results.put((stale - 99, "ok", b"not-an-image", None, (10, 10)))
+    view._latest_put(view._results,(stale - 99, "ok", b"not-an-image", None, (10, 10)))
     pump(root, .3)
     assert view.scale_var.get()  # 过期帧不改状态文字
     view._destroyed(type("E", (), {"widget": view})())

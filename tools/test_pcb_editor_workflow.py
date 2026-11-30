@@ -14,7 +14,7 @@ def ui():
     root = tk.Tk()
     root.withdraw()
     with patch("src.ui.prefs.load_prefs", return_value={}), patch("src.ui.prefs.save_prefs"):
-        dialog = DFMDialog(root, standalone=True)
+        dialog = DFMDialog(root, standalone=True, auto_process_brd=False)
         board = Path(__file__).resolve().parents[1] / "demo/DEMO_BOARD.brd"
         dialog.brd_path.set(str(board))
         dialog._load_from_brd()

@@ -19,7 +19,7 @@ def dialog():
     errors = []
     root.report_callback_exception = lambda *args: errors.append(str(args[1]))
     with patch("src.ui.prefs.load_prefs", return_value={}), patch("src.ui.prefs.save_prefs"):
-        ui = DFMDialog(root, standalone=True)
+        ui = DFMDialog(root, standalone=True, auto_process_brd=False)
         yield ui, root, errors
         ui._finish_close()
 
@@ -37,9 +37,10 @@ def wait(ui, root, errors):
 def test_one_pcb_tab_shared_parameters_and_results(dialog):
     ui, root, errors = dialog
     names = [ui.workbench.tab(tab, "text") for tab in ui.workbench.tabs()]
-    assert len(names) == 4
+    assert len(names) == 8
     assert names[0] == "项目总览"
-    assert names[1] == "PCB 分析 · BRD / Gerber"
+    assert names[1:4] == ["数据源", "问题清单", "版图定位"]
+    assert ui._top_layout and ui.workbench.pages["issues"] is not ui.brd_body
     assert ui.gerber_panel.results is ui.results
     assert ui.gerber_panel.factory is ui.params.factory
     assert ui.gerber_panel.copper is ui.params.copper_um
@@ -50,8 +51,8 @@ def test_one_pcb_tab_shared_parameters_and_results(dialog):
 def test_import_sources_are_single_entry_and_paths_remain_available(dialog):
     ui, _root, _errors = dialog
     assert ui.source_path_var.get() == "尚未导入资料"
-    assert len(ui.tools_notebook.tabs()) == 4
-    assert not ui.settings_win.winfo_viewable()
+    assert len(ui.source_details.tabs()) == 3
+    assert not hasattr(ui, "settings_win")
     assert ui.import_gerber_button.cget("text") == "导入资料"
     # 导入菜单同时提供 PCB 文件、Gerber 目录与 ODB++（查看器 + SMT 协同）：三项、索引 0~2
     assert ui.import_menu.index("end") == 2, ui.import_menu.index("end")
@@ -59,23 +60,24 @@ def test_import_sources_are_single_entry_and_paths_remain_available(dialog):
     assert "import_file_button" not in ui.__dict__
     assert sum(1 for menu, _index, _label in ui._menus if menu is ui.import_menu) == 3
     assert ui.import_menu.entrycget(2, "label").startswith("导入 ODB++")
-    assert ui.report_buttons["pcb"].winfo_manager() == "pack"
+    assert not ui.report_buttons["pcb"].winfo_manager()  # single unified export control
+    assert ui.analysis_export_button.winfo_manager() == "pack"
     assert "preview_gerber_button" not in ui.__dict__
     assert ui.open_brd_button is ui.editor_export_button
-    assert ui.menubar.index("end") == 3  # File, Tools and Help; top-level menu indexes include cascades.
+    assert not ui.win.cget("menu")  # no duplicate native navigation/menu bar
     # Editable paths are grouped in the source section; Return imports them,
     # while the single toolbar menu exposes file/folder dialogs.
     assert ui.brd_row.winfo_manager() == "pack"
     assert ui.gerber_row.winfo_manager() == "pack"
     assert ui.brd_row.master is ui.source_inputs
-    assert ui.menubar.entrycget(1, "label") == "工具"
     assert not any(child.winfo_class() == "TButton" for child in ui.brd_row.winfo_children())
     assert not any(child.winfo_class() == "TButton" for child in ui.gerber_row.winfo_children())
-    assert sum(child.winfo_class() == "TButton" for child in ui.source_inputs.master.winfo_children()) == 1
+    assert ui.clear_source_button.master is ui.source_action_host
+    assert ui.import_gerber_button.master is ui.source_action_host
     assert ui.clear_source_button.cget("text") == "清空资料"
     ui._show_tools(2)
-    assert ui.tools_notebook.index("current") == 2
-    assert ui.settings_win.winfo_viewable()
+    assert ui.source_details.select() == str(ui.geometry_options)
+    assert ui.workbench.select() == str(ui.data_page)
     ui._hide_settings()
 
 

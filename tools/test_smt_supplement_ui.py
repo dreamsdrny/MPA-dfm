@@ -3,12 +3,16 @@ from unittest.mock import patch
 import pytest
 import tkinter as tk
 
+from tools.tk_env import tk_unavailable
+
 
 def _root():
     """本机 Tcl/Tk 资源偶发缺文件时跳过，不把环境问题当产品缺陷。"""
     try:
         root = tk.Tk()
     except tk.TclError as exc:
+        if not tk_unavailable(exc):
+            raise
         pytest.skip(f"Tcl/Tk 初始化资源不可用：{exc}")
     root.withdraw()
     return root

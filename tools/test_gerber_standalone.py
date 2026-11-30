@@ -154,7 +154,7 @@ def test_standalone_real_ui_import_run_export_and_invalidation(tmp_path):
     errors = []
     root.report_callback_exception = lambda *args: errors.append(args)
     with patch("src.ui.prefs.load_prefs", return_value={}), patch("src.ui.prefs.save_prefs"):
-        dialog = DFMDialog(root, standalone=True)
+        dialog = DFMDialog(root, standalone=True, auto_process_brd=False)
     def wait():
         deadline = time.monotonic() + 15
         while dialog.tasks.pending and time.monotonic() < deadline:
@@ -190,7 +190,8 @@ def test_standalone_real_ui_import_run_export_and_invalidation(tmp_path):
         assert panel.info is None
         assert str(dialog.run_button.cget("state")) == "disabled"
         dialog._toggle_advanced()
-        assert dialog.advanced_frame.winfo_manager()
+        assert dialog.source_details.select() == str(dialog.cad_options)
+        assert not dialog.advanced_frame.winfo_manager()
         dialog._toggle_advanced()
         assert dialog._gerber_active()
         with patch("src.ui.prefs.save_prefs"):

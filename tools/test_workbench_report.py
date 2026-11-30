@@ -37,7 +37,8 @@ class Reports(unittest.TestCase):
         self.assertIn("PCB_逐项能力", wb.sheetnames)
         self.assertEqual(wb["PCB_逐项能力"].max_row, len(self.pcb["items"]) + 1)
         self.assertEqual(wb["SMT_逐项比较"].max_row, len(self.smt["items"]) + 1)
-        for row in wb["PCB_Issue summary"]:
+        assert "PCB_Issue summary" not in wb.sheetnames
+        for row in wb["Issue summary"]:
             for cell in row:
                 if cell.hyperlink:
                     sheet = cell.hyperlink.target.split("'")[1]

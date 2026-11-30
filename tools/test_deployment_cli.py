@@ -1,6 +1,9 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
+from tools.tk_env import tk_unavailable
 from evan_dfm import main
 from src.integrity import IntegrityError
 
@@ -49,9 +52,8 @@ def test_smt_diagnostics_requires_license_and_runs_real_tab(tmp_path):
             patch("src.ui.prefs.load_prefs", return_value={}):
         code = main(["--check-smt-ui", str(output)])
     result = json.loads(output.read_text(encoding="utf-8"))
-    if any(text in result.get("error", "") for text in ("Can't find a usable tk.tcl", "Can't find a usable init.tcl")):
-        import pytest
-        pytest.skip("Source Python Tcl/Tk initialization files unavailable")
+    if tk_unavailable(result.get("error", "")):
+        pytest.skip("本机 Tcl/Tk 资源不可用，GUI 用例跳过")
     assert code == 0, result
     assert result["manual_conditions"] == 54
     assert result["mixed_spacing_status"] == "fail"
@@ -70,9 +72,8 @@ def test_viewer_diagnostics_requires_license_then_runs_real_widgets(tmp_path):
             patch("src.ui.prefs.load_prefs", return_value={}):
         code = main(["--check-viewer-ui", str(output)])
     result = json.loads(output.read_text(encoding="utf-8"))
-    if "tk.tcl" in str(result.get("error", "")) or "Tcl/Tk" in str(result.get("error", "")):
-        import pytest
-        pytest.skip("Source Python Tcl/Tk initialization files unavailable")
+    if tk_unavailable(result.get("error", "")):
+        pytest.skip("本机 Tcl/Tk 资源不可用，GUI 用例跳过")
     assert code == 0, result
     assert result["layers"] == 6 and result["issues"] == 1
     assert result["overview_first_tab"] == "项目总览"
