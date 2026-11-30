@@ -75,7 +75,7 @@ def test_bom_uses_brd_components_and_properties_not_nearby_objects(tmp_path):
                     dict(components=[dict(refdes="R3", footprint="QFN", side="TOP", part_number="P3", dnp=False)]))
     assert r["matched"] == 1 and r["brd_total"] == 2
     assert r["input_brd"] == design["_input_brd"] and r["input_brd_sha256"] == design["_brd_sha256"]
-    assert any(row["refdes"] == "R3" and row["status"] == "review" for row in r["findings"])
+    assert any(row["refdes"] == "R3" and row["status"] == "fail" for row in r["findings"])  # complete BRD inventory proves missing placement
     assert any(row["refdes"] == "R2" and row["status"] == "brd_only" for row in r["rows"])
 
 

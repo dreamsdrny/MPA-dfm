@@ -47,7 +47,7 @@ def test_analysis_extracts_in_worker_never_opens_editor(ui, tmp_path):
         threads.append(threading.get_ident())
         return native
     with patch("src.application.brd_extraction.prepare_brd_data", side_effect=extract) as extraction, \
-            patch("src.ui.dfm_dialog.run_pcb_analysis", side_effect=ValueError("manufacturing unavailable")), \
+            patch("src.application.brd_pipeline.run_pcb_analysis", side_effect=ValueError("manufacturing unavailable")), \
             patch.object(ui, "_start_editor") as editor, patch("src.ui.dfm_dialog.messagebox.showerror"):
         ui._run()
         wait(ui)

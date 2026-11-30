@@ -44,7 +44,7 @@ def test_native_worker_cannot_mutate_callers_snapshot(tmp_path):
     with patch("src.manufacturing_pipeline.analyze_brd_manufacturing", side_effect=compute):
         analyzed = run_pcb_analysis(request, progress=stages.append)
     assert request.design == original
-    assert stages == ["gerber"]
+    assert stages == ["design_checks", "gerber"]
     assert analyzed["analysis_mode"] == "native"
     assert analyzed["verdict_code"] == "review"
     assert not analyzed["releasable"]

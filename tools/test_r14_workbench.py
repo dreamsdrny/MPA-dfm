@@ -73,8 +73,10 @@ def test_overall_capture_consumes_pcb_evidence_without_tk_worker_access():
             calls.append("smt")
             assert result["input_brd_sha256"]==design["_brd_sha256"]
             return compute_smt_snapshot(snapshot,design,result,progress=progress)
-        with patch("src.application.brd_extraction.prepare_brd_data",return_value={}),\
-             patch("src.ui.dfm_dialog.run_pcb_analysis",side_effect=pcb),\
+        from src.brd_input import content_sha256
+        native=dict(source_brd_sha256=content_sha256(ui.brd_path.get()), components_complete=False, components=[])
+        with patch("src.application.brd_extraction.prepare_brd_data",return_value=native),\
+             patch("src.application.brd_pipeline.run_pcb_analysis",side_effect=pcb),\
              patch("src.application.overall_analysis.compute_smt_snapshot",side_effect=smt):
             ui._run(overall=True)
             test.wait(lambda:not ui.tasks.pending,timeout=15)
@@ -118,9 +120,9 @@ def test_overview_exposes_viewers_and_progress_animation():
         ui._progress_stage("不存在的阶段")
         assert ui.progress_matrix.snapshot()["target"] == 0.0
         ui._progress_stage("gerber")
-        assert ui.progress_matrix.snapshot()["target"] == pytest.approx(1 / 8)
+        assert ui.progress_matrix.snapshot()["target"] == pytest.approx(round(1 / len(ui.progress_stages["pcb"]), 4))
         ui._progress_stage("smt_sources")  # PCB 阶段表里没有，不能误推进
-        assert ui.progress_matrix.snapshot()["target"] == pytest.approx(1 / 8)
+        assert ui.progress_matrix.snapshot()["target"] == pytest.approx(round(1 / len(ui.progress_stages["pcb"]), 4))
         ui._progress_finish("partial", label="仍有资料缺口")
         assert ui.progress_matrix.state == "partial"
         ui._invalidate_results()
@@ -130,9 +132,9 @@ def test_overview_exposes_viewers_and_progress_animation():
         ui._progress_start("overall")
         assert "进行中" in ui.progress_note.get()
         ui._progress_stage("gerber")
-        assert "原生导出 Gerber" in ui.progress_note.get() and "1/12" in ui.progress_note.get()
+        assert "原生导出 Gerber" in ui.progress_note.get() and f"1/{len(ui.progress_stages['overall'])}" in ui.progress_note.get()
         ui._progress_stage("未知阶段")
-        assert "1/12" in ui.progress_note.get()
+        assert f"1/{len(ui.progress_stages['overall'])}" in ui.progress_note.get()
         ui._progress_finish("partial", label="仍有资料缺口")
         assert "缺口" in ui.progress_note.get() and "不等于通过" in ui.progress_note.get()
         ui._progress_finish("idle")

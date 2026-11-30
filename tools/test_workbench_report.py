@@ -35,6 +35,8 @@ class Reports(unittest.TestCase):
         self.assertEqual(wb.sheetnames[0], "DFM总览")
         self.assertIn("SMT_逐项比较", wb.sheetnames)
         self.assertIn("PCB_逐项能力", wb.sheetnames)
+        self.assertEqual(wb.sheetnames.count("PCB_逐项能力"), 1)
+        self.assertNotIn("PCB_逐项能力1", wb.sheetnames)
         self.assertEqual(wb["PCB_逐项能力"].max_row, len(self.pcb["items"]) + 1)
         self.assertEqual(wb["SMT_逐项比较"].max_row, len(self.smt["items"]) + 1)
         assert "PCB_Issue summary" not in wb.sheetnames
@@ -47,6 +49,21 @@ class Reports(unittest.TestCase):
         self.assertIn("问题总数", values)
         self.assertIn("已解决总数", values)
         self.assertIn("问题汇总", values)
+        wb.close()
+
+    def test_combined_sheet_selection_removes_only_requested(self):
+        wb = build_combined_workbook(self.pcb, self.smt,
+                                     {"board_name": "TEST", "report_sheets": ["问题坐标"]})
+        self.assertNotIn("PCB_Main", wb.sheetnames)
+        self.assertNotIn("PCB_叠构剖面", wb.sheetnames)
+        self.assertIn("PCB_问题坐标", wb.sheetnames)
+        self.assertIn("Issue summary", wb.sheetnames)
+        self.assertNotIn("PCB_逐项能力", wb.sheetnames)
+        for row in wb["Issue summary"]:
+            for cell in row:
+                if cell.hyperlink:
+                    sheet = cell.hyperlink.target.split("'")[1]
+                    self.assertIn(sheet, wb.sheetnames)
         wb.close()
 
     def test_all_three_report_types_read_back(self):

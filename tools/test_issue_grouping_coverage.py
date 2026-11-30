@@ -73,16 +73,20 @@ def test_report_groups_issues_and_lists_coordinates_once(gerber_result, tmp_path
     wb = openpyxl.load_workbook(report)
     summary = wb["Issue summary"]
     rows = [r for r in summary.iter_rows(min_row=5, values_only=True) if r and r[0]]
-    assert len(rows) == len([s for s in wb.sheetnames if s.startswith("Issue") and s != "Issue summary"])
+    detail_sheets = [s for s in wb.sheetnames if s.startswith("Issue") and s != "Issue summary"]
+    # 提示型（缺数据/未接入）只保留在汇总与能力库覆盖，不再为每条空占一页。
+    from src.adapters.pcb_report import _needs_detail_page
+    grouped = group_issues(gerber_result["issues"], gerber_result.get("problem_locations", []))
+    assert len(detail_sheets) == sum(1 for row in grouped if _needs_detail_page(row))
+    assert 0 < len(detail_sheets) < len(rows)
     assert len(rows) < len(gerber_result["issues"])  # 真实数据里确有重复合并
     # 每个问题点最多一张图：图片数不超过“有坐标的问题点”数
-    grouped = group_issues(gerber_result["issues"], gerber_result.get("problem_locations", []))
     with_points = sum(1 for row in grouped if row["coordinate_count"])
     assert len(summary._images) == with_points
     # 缺数据/未接入行不再占用图片位，而是写明原因
     texts = [str(cell.value or "") for row in summary.iter_rows(min_row=5) for cell in row]
     assert any("没有可截取的实测图形" in text for text in texts)
-    detail = wb["Issue2" if "Issue2" in wb.sheetnames else wb.sheetnames[wb.sheetnames.index("Issue summary") + 1]]
+    detail = wb[detail_sheets[0]]
     joined = "\n".join(str(cell.value or "") for row in detail.iter_rows() for cell in row)
     assert "代表图片" in joined and "Issue summary" in joined
     assert len(detail._images) == 0  # 链接页只列坐标与位号，不重复贴图

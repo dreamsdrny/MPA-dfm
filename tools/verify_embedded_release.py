@@ -28,6 +28,8 @@ def main():
     parser.add_argument("--brd-auto", action="store_true", help="Run automatic BRD export/compare regression")
     parser.add_argument("--audit-fixes", action="store_true", help="Run F01-F10 synthetic acceptance")
     parser.add_argument("--brd-bom", action="store_true", help="Run BRD-only BOM and manufacturing checks acceptance")
+    parser.add_argument("--brd-pipeline", action="store_true", help="Run seven-stage Rigid/Flex optional BOM workflow")
+    parser.add_argument("--report-sheets", action="store_true", help="Run report sheet selection and Rigid CX stackup check")
     args = parser.parse_args()
     exe, out = args.exe.resolve(), args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -79,6 +81,10 @@ def main():
             flags.append("audit-fixes")
         if args.brd_bom:
             flags.append("brd-bom")
+        if args.brd_pipeline:
+            flags.append("brd-pipeline")
+        if args.report_sheets:
+            flags.append("report-sheets")
         for flag in flags:
             target = out / (flag + ".json")
             process = subprocess.run([str(test_exe), "--check-" + flag, str(target)], env=env, cwd=runtime, timeout=180)
