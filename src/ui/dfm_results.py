@@ -388,6 +388,8 @@ class ResultPanel(ttk.Frame):
         self.show_hole_measurements(result.get("hole_measurements", []))
         generation = self._generation
         geometry_rows = result.get("geometry_coverage", [])
+        workflow_rows = [dict(rule=row["label"], layer="", status=row["status"], required_data="本轮阶段执行状态，不代表制造通过", note=row["note"])
+                         for row in result.get("workflow_stages", [])]
         details = list(result.get("verdict_reasons") or []) + list(result.get("gerber_errors") or [])
         self.verdict_details = "\n\n".join(dict.fromkeys(details)) or "没有额外判定依据；请核对逐项结果和覆盖缺口。"
         self.result_var.set(f"{result.get('verdict', '需复核')} · 不符合 {result.get('error_count', 0)} · 待复核 {result.get('warning_count', 0)}\n"
@@ -479,6 +481,7 @@ class ResultPanel(ttk.Frame):
         if result.get("gerber_export_warnings"):
             rows.append((("INFO", "Cadence", "导出日志", "Artwork 导出有警告，请查看 Gerber 目录内 artwork_export.log"), "info"))
 
+        geometry_rows = workflow_rows + list(geometry_rows)
         self._rows = rows
         self._page = 0
         self._location_page = 0

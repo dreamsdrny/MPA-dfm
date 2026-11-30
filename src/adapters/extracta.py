@@ -97,9 +97,9 @@ def parse_components(path):
         ref = row["REFDES"].strip()
         if not ref or row["SYM_TYPE"].upper() != "PACKAGE":
             continue
-        if ref in seen:
-            raise ValueError("extracta 位号重复：" + ref)
-        seen.add(ref)
+        if ref.upper() in seen:
+            warnings.append("extracta 位号重复：" + ref + "；保留对象供BOM核对，不选择首条")
+        seen.add(ref.upper())
         x, y = number(row["SYM_X"]), number(row["SYM_Y"])
         if x is None or y is None:
             warnings.append(ref + " X/Y 未获取")
@@ -140,6 +140,42 @@ def parse_layers(path):
                            material=row["LAYER_MATERIAL"], source="BRD extracta LAYER_THICKNESS（叠构设计铜厚，非实测）",
                            raw_thickness=row["LAYER_THICKNESS"], thickness_basis="design_stackup"))
     return result
+
+
+def parse_material_layers(path):
+    """Retain explicitly typed non-copper BRD cross-section records.
+
+    Never infer coverlay/adhesive/stiffener from filenames or a flex selection.
+    Local stiffener extent is absent in this view, so do not invent its scope.
+    """
+    unit, rows = parse_view(path, VIEWS["layers"][1])
+    from src.domain.stackup_visual import material_layers
+    stacks = {r["LAYER_STACKUP_NAME"].strip() for r in rows}
+    if len(stacks) > 1:
+        raise ValueError("BRD多区域材料叠构需选择区域后显示，不合并不同区域")
+    order = [number(r["LAYER_SORT"]) for r in rows]
+    if any(v is None for v in order) or len(set(order)) != len(order):
+        raise ValueError("非铜层叠构顺序未获取或重复")
+    rows = sorted(rows, key=lambda r: number(r["LAYER_SORT"]))
+    count = sum(r["LAYER_CONDUCTOR"].upper() == "YES" for r in rows)
+    kinds = {"DIELECTRIC": "dielectric", "CORE": "dielectric", "PREPREG": "dielectric",
+             "COVERLAY": "coverlay", "ADHESIVE": "adhesive", "SOLDERMASK": "mask", "SOLDER_MASK": "mask"}
+    result, previous = [], 0
+    for row in rows:
+        if row["LAYER_CONDUCTOR"].upper() == "YES":
+            previous += 1
+            continue
+        kind = kinds.get(row["LAYER_TYPE"].strip().upper())
+        if not kind:
+            continue  # Unknown type and local stiffener without scope stay unknown.
+        thickness = length_mm(row["LAYER_THICKNESS"], unit)
+        position = dict(side="TOP") if previous == 0 else dict(side="BOTTOM") if previous == count else dict(after_layer=previous)
+        if "after_layer" in position and kind not in ("dielectric", "adhesive"):
+            continue
+        result.append(dict(kind=kind, label=row["LAYER_SUBCLASS"].strip() or kind, material=row["LAYER_MATERIAL"].strip(),
+            thickness_um=round(thickness*1000, 9) if thickness is not None and thickness > 0 else None,
+            source="BRD extracta LAYER_TYPE/LAYER_MATERIAL/LAYER_THICKNESS（设计值，非实测）", **position))
+    return material_layers(result, count)
 
 
 def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
@@ -196,6 +232,10 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                     payload.setdefault("unit", layer_unit)
                     payload["status"] = "extracted"
                     payload["updates"].update(layer_count=len(stack), layers=[row["name"] for row in stack], stackup=stack)
+                    try:
+                        payload["updates"]["material_stackup"] = parse_material_layers(folder / "layers.out")
+                    except (ValueError, OSError) as exc:
+                        payload["warnings"].append("非铜材料叠构未获取："+str(exc))
                     outer = [stack[0]["copper_um"], stack[-1]["copper_um"]]
                     payload["updates"]["copper_um"] = outer[0] if outer[0] is not None and outer[0] == outer[1] else None
                     if any(row["copper_um"] is None for row in stack):
@@ -210,7 +250,7 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                         count = number(rows[0]["BOARD_LAYERS"])
                         if payload.get("stackup") and count is not None and count != len(payload["stackup"]):
                             payload["stackup"] = []
-                            for key in ("stackup", "layers", "layer_count", "copper_um"):
+                            for key in ("stackup", "layers", "layer_count", "copper_um", "material_stackup"):
                                 payload["updates"].pop(key, None)
                             raise ValueError("叠构铜层数与 BOARD_LAYERS 不一致，拒绝自动填铜厚")
                         thickness = length_mm(rows[0]["BOARD_BOARD_THICKNESS"], unit)

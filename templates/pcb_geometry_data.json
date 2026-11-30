@@ -34,6 +34,8 @@
     },
     "layer_roles": {},
     "outline_role": null,
+    "native_odb_step": null,
+    "native_odb_alignment_confirmed": false,
     "manufacturing_measurements": [],
     "test_pad_geometry": {
       "unit": "mm", "coordinate_system": "gerber", "alignment_confirmed": false, "pads": []

@@ -67,7 +67,7 @@ class SourceBundleControls:
         analysis = (result or {}).get("bom_analysis")
         if not analysis:
             self.bom_page_status.set("尚无BOM结果")
-            self.bom_result_summary.set("未生成BOM核对结果；导入BOM后重新执行，未知不放行")
+            self.bom_result_summary.set("本轮未选择BOM，器件用料核对已跳过；BRD设计和制造检查可独立执行" if (result or {}).get("bom_optional") else "未生成BOM核对结果；导入BOM后重新执行，未知不放行")
             return
         self.bom_result_summary.set(f"BOM {analysis['total']} 位号 · BRD {analysis.get('brd_total', analysis.get('cad_total', 0))} 器件 · 已核实 {analysis['matched']} · 问题/待复核 {len(analysis['findings'])}；只核对当前.brd")
         if analysis.get("inventory_reason"):
@@ -78,7 +78,7 @@ class SourceBundleControls:
             self.bom_result_tree.insert("", "end", values=(row["refdes"], row.get("part_number", ""),
                 row.get("footprint", ""), "BOM:"+row.get("bom_side", row.get("side", ""))+" / BRD:"+row.get("brd_side", row.get("cad_side", "")),
                 {"review":"待复核", "conflict":"冲突", "matched":"一致", "dnp":"DNP一致", "brd_only":"仅BRD存在"}.get(row["status"], row["status"]),
-                "；".join(row.get("issues", []))))
+                "分类："+{"component":"普通器件", "mechanical":"机构件", "fiducial":"定位标记", "dnp":"不贴件"}.get(row.get("object_role", "component"), row.get("object_role", ""))+"；"+"；".join(row.get("issues", []))))
 
     def _odb_path_edited(self, *_):
         if self._changing_board:

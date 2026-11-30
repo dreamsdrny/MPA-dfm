@@ -7,7 +7,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from src.application.board_inputs import extract_brd_design
-from src.application.pcb_analysis import PCBAnalysisRequest, import_brd, run_pcb_analysis
+from src.application.pcb_analysis import PCBAnalysisRequest, import_brd
+from src.application.brd_pipeline import run_brd_pipeline
 from src.application.overall_analysis import combined_summary, has_inspection_gaps
 from src.application.reports import export_report
 from src.ui.dfm_params import ParamPanel
@@ -66,6 +67,8 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         self._overall_error = ""
         self.progress_labels = {"pcb": "PCB 分析", "overall": "整体分析 · PCB + SMT", "gerber": "独立 Gerber 分析"}
         self.progress_step_labels = {
+            "snapshot": "验证BRD与本轮设计快照", "design_checks": "执行BRD设计检查", "bom_checks": "BOM与BRD器件/数量核对",
+            "export_consistency": "核对同源制造导出的一致性",
             "extracta": "后台 extracta 提取器件坐标与叠构（不打开 Editor）", "gerber": "原生导出 Gerber",
             "drill": "原生导出 NC Drill", "route": "原生导出 NC Route 槽孔", "odb": "原生导出 ODB++",
             "gerber_read": "读取 Gerber 图层", "gerber_analysis": "检查 Gerber 与钻孔几何",
@@ -338,7 +341,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
                 labels = {"gerber": "原生导出 Gerber", "drill": "原生导出 NC Drill", "route": "原生导出 NC Route 槽孔",
                           "odb": "原生导出 ODB++", "gerber_analysis": "检查 Gerber 与钻孔几何", "odb_analysis": "检查 ODB++ 位号/网络对象",
                           "extracta": "后台 extracta 获取器件坐标与铜厚（不打开 Editor）", "smt": "SMT 同轮装配与工艺核对"}
-                self.status_var.set("BRD 一键制造分析：" + labels.get(stage, stage) + "…")
+                self.status_var.set("BRD 一键制造分析：" + labels.get(stage, self.progress_step_labels.get(stage, stage)) + "…")
                 self._progress_stage(stage if stage != "smt" else "smt_sources")
             elif revision == self._input_revision and isinstance(stage, str) and stage.startswith("smt_"):
                 self._progress_stage(stage)
@@ -1086,10 +1089,10 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         side.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(16, 0))
         ttk.Label(side, textvariable=self.progress_note, style="CardHint.TLabel", wraplength=520,
                   justify=tk.LEFT).pack(anchor=tk.W)
-        self.progress_stages = {"pcb": ["extracta", "gerber", "drill", "route", "odb", "gerber_analysis",
-                                        "odb_analysis", "verdict"],
-                                "overall": ["extracta", "gerber", "drill", "route", "odb", "gerber_analysis",
-                                            "odb_analysis", "smt_sources", "smt_rules", "smt_geometry",
+        self.progress_stages = {"pcb": ["snapshot", "extracta", "design_checks", "bom_checks", "gerber", "drill", "route", "odb", "gerber_analysis",
+                                        "odb_analysis", "export_consistency", "verdict"],
+                                "overall": ["snapshot", "extracta", "design_checks", "bom_checks", "gerber", "drill", "route", "odb", "gerber_analysis",
+                                            "odb_analysis", "export_consistency", "smt_sources", "smt_rules", "smt_geometry",
                                             "smt_assembly", "verdict"],
                                 "gerber": ["gerber_read", "gerber_analysis", "verdict"],
                                 "smt": ["smt_sources", "smt_rules", "smt_geometry", "smt_assembly", "verdict"]}
@@ -1988,15 +1991,13 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         auto_manufacturing = self.auto_manufacturing.get()
         odb_exporter = self.odb_exporter.get().strip()
         bom_path = self.smt.bom_path.get().strip()
-        from src.infrastructure.snapshots import capture_sources, verify_sources
-
         request = PCBAnalysisRequest(
             brd_path=brd_path, design=deepcopy(design), **options, coordinate_dir=coordinate_dir,
             design_unit=design_unit, gerber_dir=gerber_dir, geometry_data=geometry_data,
             odb_path=odb_path, odb_step=odb_step, auto_gerber=auto_gerber,
             auto_manufacturing=auto_manufacturing, editor_path=editor_path, odb_exporter=odb_exporter,
             output_dir=self._pcb_output_dir(), stackup_sources=tuple(deepcopy(self.params.stackup_sources)),
-            allow_partial_sources=True)
+            allow_partial_sources=True, bom_path=bom_path)
 
         smt_snapshot=None
         if overall:
@@ -2015,38 +2016,11 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
             self._overall_state="running";self._overall_error=""
         smt_revision=self.smt._revision
 
-        extraction_output = self._pcb_output_dir()
+        stage_queue = self._manufacturing_stage_queue
         def compute():
-            from dataclasses import replace
-            from src.application.brd_extraction import prepare_brd_data
-            bom_sources = capture_sources([bom_path]) if bom_path else []
-            verify_sources(bom_sources)
-            self._manufacturing_stage_queue.put((revision, "extracta"))
-            payload = prepare_brd_data(brd_path, extraction_output, editor_path, min(request.timeout, 90))
-            # Deliver extraction on the main thread even if manufacturing later fails.
-            self._manufacturing_stage_queue.put((revision, ("extracted", payload)))
-            pcb=run_pcb_analysis(replace(request, native_data=payload), progress=lambda stage:
-                                    self._manufacturing_stage_queue.put((revision, stage)))
-            if bom_path:
-                from src.application.source_bundle import attach_bom
-                actual_design = deepcopy(pcb.get("analyzed_design", design))
-                actual_design["_native_payload"] = pcb.get("native_extraction", payload)
-                pcb = attach_bom(pcb, bom_path, actual_design, odb_path=odb_path, odb_step=odb_step)
-                verify_sources(bom_sources)
-            pcb["sources_used"] = dict(brd=brd_path, gerber=gerber_dir, odb=odb_path, bom=bom_path)
-            if not overall: return pcb
-            self._manufacturing_stage_queue.put((revision, "smt"))
-            actual=deepcopy(pcb.get("analyzed_design",design))
-            actual.update(_input_brd=brd_path,_brd_sha256=design["_brd_sha256"],_brd_signature=design.get("_brd_signature"),
-                          _native_payload=pcb.get("native_extraction",payload))
-            from src.application.overall_analysis import compute_smt_snapshot
-            try: smt=compute_smt_snapshot(smt_snapshot,actual,pcb,
-                progress=lambda name: self._manufacturing_stage_queue.put((revision,"smt_"+name)))
-            except Exception as exc:
-                return dict(pcb=pcb,smt=None,smt_error=str(exc))
-            from uuid import uuid4
-            run_id=str(uuid4());pcb["overall_run_id"]=run_id;smt["overall_run_id"]=run_id
-            return dict(pcb=pcb,smt=smt,smt_error="")
+            return run_brd_pipeline(request, smt_snapshot=smt_snapshot if overall else None,
+                progress=lambda stage: stage_queue.put((revision, stage)),
+                on_extracted=lambda payload: stage_queue.put((revision, ("extracted", payload))))
 
         def complete(result):
             if revision != self._input_revision or self._brd_block_reason() or (overall and smt_revision!=self.smt._revision):
@@ -2153,12 +2127,13 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         selected=choose_report(self.win,available,self.brd_path.get() or self.gerber_panel.source.get())
         if selected: self._export(*selected)
 
-    def _export(self, kind="pcb", selected_path=None):
+    def _export(self, kind="pcb", selected_path=None, selected_sheets=None):
         if not self._check_license_expiry():
             return
         if self._gerber_active():
             if kind == "pcb":
-                self.gerber_panel.export(self.report_format.get(), self.hide_low_priority.get(), selected_path=selected_path)
+                self.gerber_panel.export(self.report_format.get(), self.hide_low_priority.get(),
+                                         selected_path=selected_path, selected_sheets=selected_sheets)
             return
         if not self._require_imported_board():
             return
@@ -2181,6 +2156,8 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
                       "brd_path": self.brd_path.get().strip(), "submitter": "MPA-DFM",
                        "rule_set": "BRD 带入 + 已确认参数"}
         board_meta["hide_low_priority"] = self.hide_low_priority.get()
+        if selected_sheets is not None:
+            board_meta["report_sheets"] = list(selected_sheets)
         # 文件名自动跟随 BRD 名: <板名>_PCB报告.xlsx 等; 用户仍可改名, 覆盖由对话框确认
         from src.ui.report_dialog import choose_report
         selected=(kind,selected_path) if selected_path else choose_report(self.win,[kind],board_meta["brd_path"],kind)

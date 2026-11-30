@@ -60,17 +60,32 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
             if item["path"] == geometry_source_before["path"]), None) != geometry_source_before:
         raise ValueError("几何补充资料在读取期间变化，请重新分析")
     options = {"board_type": request.board_type, "capability_level": request.capability_level,
-               "factory": request.factory}
+                "factory": request.factory}
     if request.auto_manufacturing:
+        if progress:
+            progress("design_checks")
+        prechecked = analyze_design(design, **options)
+        from src.pcb_locations import attach_locations
+        prechecked = attach_locations(prechecked, request.brd_path, design_unit=request.design_unit,
+                                     extra_dirs=[request.coordinate_dir] if request.coordinate_dir else [])
+        if request.bom_path:
+            if progress:
+                progress("bom_checks")
+            from src.application.source_bundle import attach_bom
+            prechecked = attach_bom(prechecked, request.bom_path, dict(design, _input_brd=request.brd_path, _brd_sha256=brd_digest))
         from src.manufacturing_pipeline import analyze_brd_manufacturing
         partial_options = {"allow_partial_sources": True} if request.allow_partial_sources else {}
         result = analyze_brd_manufacturing(
             request.brd_path, design, **options, editor_path=request.editor_path,
             odb_exporter=request.odb_exporter, geometry_options=geometry_options,
             design_unit=request.design_unit, coordinate_dir=request.coordinate_dir,
-            out_dir=request.output_dir, timeout=request.timeout, progress=progress, **partial_options)
+            out_dir=request.output_dir, timeout=request.timeout, progress=progress, prechecked_result=prechecked, **partial_options)
     else:
         result = _analyze_external(request, design, options, geometry_options)
+        if request.bom_path:
+            # External-only legacy branch retains its own validation order.
+            from src.application.source_bundle import attach_bom
+            result = attach_bom(result, request.bom_path, dict(design, _input_brd=request.brd_path))
 
     if capability_fingerprint(request.factory) != rule_hash or result.get("rule_sha256") != rule_hash:
         raise ValueError("PCB 能力 YAML 在分析期间发生变化，请重新分析")
@@ -105,7 +120,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     verify_sources(request.stackup_sources)
     result["input_brd"] = request.brd_path
     result["input_brd_sha256"] = brd_digest
-    result["input_fingerprints"] = sources + [deepcopy(source) for source in request.stackup_sources
+    result["input_fingerprints"] = sources + result.get("input_fingerprints", []) + [deepcopy(source) for source in request.stackup_sources
                                             if source["path"] not in {item["path"] for item in sources}]
     result["analyzed_at"] = datetime.now().isoformat(timespec="seconds")
     result["analysis_mode"] = ("native" if request.auto_manufacturing else
@@ -139,7 +154,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
 
 def _input_fingerprints(request, geometry_options=None):
     from src.design_inputs.coordination import source_fingerprint
-    paths = [request.geometry_data, request.coordinate_dir]
+    paths = [request.geometry_data, request.coordinate_dir, request.bom_path]
     paths += [request.odb_path, request.gerber_dir]
     if not request.auto_manufacturing:
         # Explicit JSON and folder-local dfm_geometry.json can point at an NC

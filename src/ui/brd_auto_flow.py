@@ -35,7 +35,7 @@ class BRDAutoFlow:
             if self.tasks.pending:
                 self._brd_auto_job = self.win.after(60, start)
                 return
-            self.brd_auto_status.set("自动处理中：本轮BRD → 新Gerber与制造资料 → 提取 → 规则比对")
+            self.brd_auto_status.set("自动处理中：BRD快照 → 原生提取 → 设计/BOM检查 → 制造导出 → 几何/一致性 → 汇总")
             overall = self.execution_scope.get() == "PCB + SMT" if self._top_layout else True
             self._run(overall=overall)
             self._refresh_action_states()
@@ -43,7 +43,7 @@ class BRDAutoFlow:
         self._brd_auto_job = self.win.after(60, start)
 
     def _build_brd_auto_status(self, parent):
-        self.brd_auto_status = tk.StringVar(value="BRD成功读取后自动导出Gerber、提取并比对；需本机Cadence工具与有效许可。")
+        self.brd_auto_status = tk.StringVar(value="BRD成功读取后自动提取、设计/BOM核对，再导出Gerber/NC/ODB++复核；BOM可不导入，导出需本机原生工具与有效许可。")
         label = ttk.Label(parent, textvariable=self.brd_auto_status, style="CardHint.TLabel",
                           wraplength=700, justify=tk.LEFT)
         label.pack(fill=tk.X, pady=(6, 0))

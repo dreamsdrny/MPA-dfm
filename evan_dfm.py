@@ -37,6 +37,44 @@ def main(argv=None) -> int:
         if index + 1 < len(argv):
             license_path = argv[index + 1]
 
+    if "--check-brd-pipeline" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-brd-pipeline")
+        if index+1 >= len(argv):
+            raise ValueError("--check-brd-pipeline 需要结果路径")
+        output = Path(argv[index+1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid":False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.brd_pipeline_diagnostic import check_brd_pipeline
+            result = check_brd_pipeline(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-report-sheets" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-report-sheets")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-report-sheets 需要指定结果 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.report_diagnostic import check_packaged_report_sheets
+            result = check_packaged_report_sheets(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
     if "--check-brd-bom" in argv:
         import json
         from pathlib import Path
@@ -491,9 +529,11 @@ def main(argv=None) -> int:
                     or not result["coverage_judged_match"]:
                 raise RuntimeError("能力库覆盖台账与统计不一致：" + str({k: result[k] for k in
                                         ("coverage_total", "coverage_unjudged", "coverage_counts_match", "coverage_judged_match")}))
-            if result["issue_pages"] != result["grouped_issues"] or result["grouped_issues"] > result["issues"]:
-                raise RuntimeError("问题点合并后链接页数与问题行数不一致："
-                                   + str((result["issues"], result["grouped_issues"], result["issue_pages"])))
+            if result["issue_pages"] != result.get("detail_issues") or not 0 < result["detail_issues"] <= result["grouped_issues"] \
+                    or result["grouped_issues"] > result["issues"]:
+                raise RuntimeError("问题点合并后明细页数与需展开的问题组不一致："
+                                   + str((result["issues"], result["grouped_issues"], result.get("detail_issues"),
+                                          result["issue_pages"])))
             result.update(valid=True, gerber_default_tab=True, advanced_controls_hidden=True,
                           issue_grouping=True, coverage_ledger=True)
         except Exception as exc:  # noqa: BLE001 preserve real packaged errors

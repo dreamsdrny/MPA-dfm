@@ -1,7 +1,8 @@
-"""File-evidence manufacturing measurements and missing-rule/input explanations.
+"""Ordered manufacturing geometry and document-measurement checks.
 
 Only checks with actual geometry or explicitly confirmed measurements run.
 Observed design geometry is not evidence of as-built production tolerances.
+Each stage writes to ManufacturingEvidence; public orchestration stays small.
 """
 from math import isfinite
 
@@ -9,9 +10,8 @@ from shapely.geometry import Point, Polygon
 from shapely.strtree import STRtree
 
 from src.domain.pcb_rules import _to_mm
-from src.domain.layout_geometry import polygons, nearby_pairs, ScanBudgetExceeded
-
-TOLERANCE = .004
+from src.domain.layout_geometry import polygons, nearby_pairs
+from src.domain.manufacturing_evidence import ManufacturingEvidence, TOLERANCE
 
 # path -> (canonical check, Chinese label, unit, comparison). These are FILE
 # capability paths, not embedded guessed fabrication thresholds.
@@ -83,44 +83,9 @@ def _polygon(value, label):
     return shape
 
 
-def scan_manufacturing_features(available, holes, outline, capability, layers, options, limits, emit):
-    measurements, evidence = [], []
-
-    def checkpoint():
-        if len(evidence) >= limits.max_findings * 2:
-            raise ScanBudgetExceeded("制造检查证据数量超预算，检查未完成")
-
-    def record(key, label, film, actual, required, unit="mm", comparison="min", scope="", complete=False,
-               point=None, note="", path="", source=""):
-        checkpoint()
-        if len(measurements) >= limits.max_findings:
-            raise ScanBudgetExceeded("制造量测记录超预算，检查未完成")
-        # Only reconstructed polygon geometry has the ±0.004 mm comparison
-        # band. Do not assign that tolerance to a declared production sample.
-        tolerance = TOLERANCE if unit == "mm" and (film is not None or point is not None) else 1e-9
-        status = "review" if required is None else ("fail" if (actual < required-tolerance if comparison == "min" else actual > required+tolerance)
-            else "warn_limit" if abs(actual-required) <= tolerance else "pass")
-        # Measurement documents do not imply a board coordinate. Never invent
-        # (0,0) as the defect location for a physical/process sample.
-        has_point = point is not None or film is not None and not film["geometry"].is_empty
-        point = point if point is not None else film["geometry"].representative_point() if has_point else None
-        source = source or (film or {}).get("path", "")
-        measurements.append(dict(check_key=key, item=label, layer=scope or (film or {}).get("role", ""),
-            measured=actual, capability=required, unit=unit, status=status, source=source, note=note,
-            capability_path=path, x_mm=point.x if point is not None else None, y_mm=point.y if point is not None else None, comparison=comparison))
-        evidence.append(dict(check_key=key, label=label, scope=scope or (film or {}).get("role", ""), inspected=required is not None,
-            available=True, complete=complete and required is not None, source=source, measured=actual,
-            required_data="" if required is not None else "缺少板厂文件中明确数值/单位规则", note=note, capability_path=path))
-        if required is not None and status in ("fail", "warn_limit") and has_point:
-            witness = film or dict(role=scope or "文件实测", path=source, brd_alignment=False)
-            emit(witness, point, label, "measured_"+key, actual, required, status, note, unit=unit,
-                 check_key=key, comparison="max" if comparison == "max" else "min")
-
-    def absent(key, label, need, scope="", source=""):
-        checkpoint()
-        evidence.append(dict(check_key=key, label=label, scope=scope, inspected=False, complete=False,
-                             source=source, required_data=need, note=need))
-
+def _scan_drill_features(holes, capability, total_layers, limits, collector):
+    record, absent = collector.record, collector.absent
+    measurements, evidence = collector.measurements, collector.evidence
     # Tool diameter and ring checks already exist, but used to emit only defects.
     # Supply distinct mechanical/laser evidence even when nothing fails.
     for process, key, label, capkey in (("mechanical", "min_mech_drill", "最小机械工具孔径", "min_mech_drill"),
@@ -139,7 +104,6 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
         else:
             absent(key, label, "需NC Drill及明确钻孔工艺；不以孔径/名字猜机械或激光")
     # Explicit blind-via process is separate from generic laser-via diameter.
-    total_layers = max((r["index"] for r in layers), default=0)
     laser_blind = [(d, h) for d, h in holes if h.get("process") == "laser" and total_layers
         and type(h.get("start_layer")) is int and type(h.get("end_layer")) is int
         and 1 <= h["start_layer"] < h["end_layer"] <= total_layers
@@ -182,6 +146,9 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
         else:
             absent(key, label, "需明确镀孔类型、网络、起止层、总层数、配准与该类别板厂规则")
 
+
+def _scan_test_pads(available, capability, options, collector):
+    record, absent, evidence = collector.record, collector.absent, collector.evidence
     # Test pads are explicitly identified objects, never inferred from circular
     # paste or similar-looking copper. Verify identity geometry against copper.
     test_data = options.get("test_pad_geometry", {})
@@ -220,6 +187,9 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
         if not any(r["check_key"] == key for r in evidence):
             absent(key, label, "需BRD明确测试属性、测试方式、真实外层铜盘、尺寸及坐标对齐；不以锡膏圆形猜测试点")
 
+
+def _scan_mask_and_silkscreen(available, capability, limits, collector):
+    record, absent, evidence = collector.record, collector.absent, collector.evidence
     # Minimum standalone mask opening and silk component gap are real geometry,
     # not fabricated character identity or finished-process measurements.
     for role, film in available.items():
@@ -244,6 +214,10 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
                     record("silkscreen_clearance", "Gerber独立丝印图形间隙", film, pieces[i].distance(pieces[j]), required,
                         point=pieces[i].representative_point(), note="独立丝印图形边缘间隙；不是字符分割或笔画宽度", path="silkscreen/min_clearance")
 
+
+def _scan_coverlay(available, capability, total_layers, options, limits, collector):
+    record, absent = collector.record, collector.absent
+    evidence, checkpoint = collector.evidence, collector.checkpoint
     # Explicitly mapped coverlay is NOT ordinary soldermask. File identity and
     # side must be supplied (or X2 Coverlay); a similar filename is insufficient.
     for side in ("top", "bottom"):
@@ -322,6 +296,9 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
             if not checked:
                 absent(check,label,"无明确属于该外层且要求露铜的对象，不能证明已全板检查",film["role"])
 
+
+def _scan_profile(holes, outline, capability, options, collector):
+    record, absent, evidence = collector.record, collector.absent, collector.evidence
     if not outline.is_empty:
         routing = capability.get("routing", {})
         sizes = routing.get("min_board_size", {}).get("value")
@@ -351,10 +328,10 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
     if outline.is_empty:
         absent("min_board_size", "最小单板尺寸", "缺少封闭Profile成型轮廓；不以铜包围盒代替板尺寸")
         absent("min_hole_to_edge", "孔壁到成型边", "需封闭Profile及明确对齐孔轮廓")
-    for key, label in (("solder_mask_opening", "最小阻焊开窗"), ("silkscreen_clearance", "丝印独立图形间隙")):
-        if not any(r["check_key"] == key for r in evidence):
-            absent(key, label, "缺对应Gerber图层或板厂明确数值规则，未执行此项")
 
+
+def _scan_document_measurements(capability, options, collector):
+    record, absent, evidence = collector.record, collector.absent, collector.evidence
     # For panel, coverlay, fixtures and physical production measurements the
     # evidence must be explicit in the input file with source/unit/confirmation.
     rows = options.get("manufacturing_measurements", [])
@@ -424,4 +401,23 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
     for path, (key, label, unit, comparison) in MEASURED_RULES.items():
         if _node(capability, path) and key not in observed and not any(r["check_key"] == key for r in evidence):
             absent(key, label, "需文件明确的"+label+"测量值/范围/单位和来源；不能从普通BRD/Gerber反推生产实测")
-    return dict(measurements=measurements, evidence=evidence)
+
+
+def scan_manufacturing_features(available, holes, outline, capability, layers, options, limits, emit):
+    """Run ordered, source-aware stages; retain the public result dictionary.
+
+    Each stage only contributes local measurements/evidence. Reconciliation and
+    full-board release decisions remain inspection_state/verdict's concern.
+    """
+    collector = ManufacturingEvidence(limits, emit)
+    total_layers = max((row["index"] for row in layers), default=0)
+    _scan_drill_features(holes, capability, total_layers, limits, collector)
+    _scan_test_pads(available, capability, options, collector)
+    _scan_mask_and_silkscreen(available, capability, limits, collector)
+    _scan_coverlay(available, capability, total_layers, options, limits, collector)
+    _scan_profile(holes, outline, capability, options, collector)
+    for key, label in (("solder_mask_opening", "最小阻焊开窗"), ("silkscreen_clearance", "丝印独立图形间隙")):
+        if not any(row["check_key"] == key for row in collector.evidence):
+            collector.absent(key, label, "缺对应Gerber图层或板厂明确数值规则，未执行此项")
+    _scan_document_measurements(capability, options, collector)
+    return collector.result()

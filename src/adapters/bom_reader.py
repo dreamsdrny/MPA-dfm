@@ -5,8 +5,9 @@
 
 Excel 会先在表头区(前 60 行)找"含位号列"的那一行, 再逐行读取 —— Cadence 的
 ``Bill Of Materials`` 报表前面常有修订号、页码、横线分隔行, 也能直接导入。
-CSV 保持严格口径(数量不符/位号重复直接报错); Excel 按真实表格的容忍度处理,
+CSV 默认保持严格口径(数量不符/位号重复直接报错); Excel 按真实表格的容忍度处理,
 把数量不符、空位号、重复位号、未展开的位号范围收进 ``warnings`` 供核对报告使用。
+主工作台使用 strict="audit"：有界展开明确范围，保存数量和重复证据，不冒充已核实。
 """
 import csv
 import os
@@ -40,10 +41,12 @@ FIELDS += ("body_origin_centered",)
 FIELDS += ("smd", "expected_pin_count")
 FIELDS += ("pth", "mounting_hole", "mounting_sides", "thermal_pair_confirmed")
 FIELDS += ("sourcing_role",)
+FIELDS += ("object_role",)
 CONTRACT = "bom-csv-v1"
 
 # 归一化后(小写/空白合并)的表头别名 -> 合同字段
 ALIASES = {
+    "object role": "object_role", "对象类型": "object_role", "器件类型": "object_role",
     "sourcing role": "sourcing_role", "主副": "sourcing_role", "主次": "sourcing_role", "主副料": "sourcing_role",
     "料源": "sourcing_role", "替代标识": "sourcing_role",
     "part": "value",
@@ -164,12 +167,32 @@ def _parse_quantity(text):
         value = float(raw)
     except ValueError:
         return None
-    return int(value) if value.is_integer() else None
+    return int(value) if value.is_integer() and value >= 0 else None
 
 
 def _split_refs(text):
     return [ref for ref in (part.strip() for part in _REF_SPLIT_RE.split(str(text or "")))
-            if ref]
+             if ref]
+
+
+def _audit_refs(text):
+    """Expand only unambiguous ascending same-prefix ranges, with a hard cap."""
+    text = re.sub(r"([A-Za-z]{1,4}\d{1,5})\s*([-~])\s*([A-Za-z]{0,4}\d{1,5})", r"\1\2\3", text)
+    refs = []
+    for token in _split_refs(text):
+        match = re.fullmatch(r"([A-Za-z]{1,4})(\d{1,5})[-~]([A-Za-z]{0,4})(\d{1,5})", token)
+        if match:
+            prefix, first, other, last = match.groups()
+            start, end = int(first), int(last)
+            if other and other.upper() != prefix.upper() or end < start:
+                raise ValueError("BOM位号范围必须同前缀且升序："+token)
+            if end-start+1 > 10000 or len(refs)+end-start+1 > MAX_BOM_ROWS:
+                raise ValueError("BOM位号范围展开超过预算")
+            width = len(first) if first.startswith("0") else 0
+            refs.extend(prefix+str(i).zfill(width) for i in range(start, end+1))
+        else:
+            refs.append(token)
+    return refs
 
 
 def _column_map(header_cells):
@@ -212,6 +235,7 @@ def _cell(matrix, row_index, col_index):
 
 def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
     """按表头映射把数据行展开成"一行一个位号"。"""
+    audit = strict == "audit"
     by_field = {}
     for index, name in mapping.items():
         by_field.setdefault(name, index)
@@ -238,18 +262,25 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
             values["sourcing_role"]=role
 
         ref_cell = values.get("refdes", "")
-        refs = _split_refs(ref_cell)
+        refs = _audit_refs(ref_cell) if audit else _split_refs(ref_cell)
         if not refs:
             stats["skipped_no_refdes"] += 1
-            if ref_cell:
+            if ref_cell or audit:
                 warnings.append(f"第 {offset + 1} 行位号为空, 已跳过")
             continue
-        if any(_REF_RANGE_RE.match(ref) for ref in refs):
+        if not audit and any(_REF_RANGE_RE.match(ref) for ref in refs):
             range_seen.extend(ref for ref in refs if _REF_RANGE_RE.match(ref))
         quantity = _parse_quantity(values.get("quantity", ""))
+        if audit:
+            raw_qty = values.get("quantity", "")
+            quantity_state = "missing" if not raw_qty else "invalid" if quantity is None else "conflict" if quantity != len(refs) else "confirmed"
+            stats.setdefault("quantity_checks", []).append(dict(source_row=offset+1, refdes_text=ref_cell,
+                declared=quantity, raw_quantity=raw_qty, expanded_count=len(refs), status=quantity_state))
+            if quantity_state == "invalid":
+                warnings.append(f"第 {offset+1} 行数量无效：{raw_qty}")
         if quantity is not None and quantity != len(refs):
             message = f"第 {offset + 1} 行数量 {quantity} 与位号数 {len(refs)} 不一致"
-            if strict:
+            if strict and not audit:
                 raise ValueError("BOM " + message + " (" + ref_cell + ")")
             warnings.append(message + ", 按位号列展开")
         for ref in refs:
@@ -261,6 +292,8 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
             row["side"] = _normalize_side(row["side"])
             row["dnp"] = _normalize_dnp(row["dnp"])
             row["dnp_explicit"] = "dnp" in by_field and bool(str(values.get("dnp", "")).strip())
+            if audit:
+                row.update(source_row=offset+1, quantity=quantity, quantity_state=quantity_state, quantity_column_present="quantity" in by_field)
             if marked:
                 row.update(sourcing_marker=marker,sourcing_marker_column=index+1,source_row=offset+1)
             if ref.upper() in seen:
@@ -276,10 +309,14 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
                     stats["alternate_records"]=stats.get("alternate_records",0)+1
                     continue
                 message = f"第 {offset + 1} 行位号重复: {ref}"
-                if strict:
+                if strict and not audit:
                     raise ValueError("BOM 位号重复: " + ref)
                 warnings.append(message + ", 已保留首次出现")
                 stats.setdefault("duplicate_refdes", []).append(ref)
+                if audit:
+                    previous["duplicate_refdes"] = True
+                    previous.setdefault("duplicate_records", []).append(dict(row))
+                    stats.setdefault("duplicate_records", []).append(dict(row))
                 continue
             seen[ref.upper()]=row
             rows.append(row)
@@ -381,7 +418,7 @@ def _read_bom(path, strict=None):
         raise ValueError("BOM 必须包含 refdes/Reference/Designator/Part Reference/位号列")
     (header_index, mapping, unknown, columns), matrix, fmt, sheet = best
     stats["header_row"] = header_index + 1
-    strict = (fmt == "csv") if strict is None else bool(strict)
+    strict = (fmt == "csv") if strict is None else strict if strict == "audit" else bool(strict)
     rows = _extract_rows(matrix, header_index, mapping, strict, warnings, stats)
     if not rows:
         raise ValueError("BOM 没有读到任何位号 (表头行 " + str(header_index + 1) + ")")

@@ -30,8 +30,10 @@ def check_packaged_gerber(output):
         workbook = load_workbook(report, read_only=True)
         sheets = workbook.sheetnames
         workbook.close()
+        from src.adapters.pcb_report import _needs_detail_page
         from src.domain.pcb_issues import group_issues
         grouped = group_issues(result["issues"], result.get("problem_locations", []))
+        detail_issues = sum(1 for row in grouped if _needs_detail_page(row))
         ledger = (result.get("capability_coverage") or {}).get("ledger") or []
         unjudged = [row for row in ledger if row["state"] not in ("已由检查判定", "已判定")]
         coverage = result.get("capability_coverage") or {}
@@ -40,6 +42,7 @@ def check_packaged_gerber(output):
                 "geometry_executed": result["geometry_executed"], "releasable": result["releasable"],
                 "report": str(report), "sheets": sheets, "preview": result["gerber_preview"],
                 "issues": len(result["issues"]), "grouped_issues": len(grouped),
+                "detail_issues": detail_issues,
                 "issue_pages": len([name for name in sheets if name.startswith("Issue") and name != "Issue summary"]),
                 "coverage_sheet": "能力库覆盖" in sheets, "coverage_total": len(ledger),
                 "coverage_unjudged": len(unjudged),

@@ -81,7 +81,7 @@ def finalize_bundle(result):
     return attach_summary("pcb", result, result.get("input_fingerprints", []))
 
 
-def attach_bom(result, path, design=None, odb_path="", odb_step=None):
+def attach_bom(result, path, design=None, odb_path="", odb_step=None, *, bom=None):
     if not path:
         return result
     from src.application.smt_bom import inspect_bom, compare_bom
@@ -89,7 +89,7 @@ def attach_bom(result, path, design=None, odb_path="", odb_step=None):
     if result.get("native_extraction") and result.get("input_brd"):
         design.update(_native_payload=result["native_extraction"], _input_brd=result["input_brd"],
                       _brd_sha256=result.get("input_brd_sha256"))
-    bom = inspect_bom(path)
+    bom = bom if bom is not None else inspect_bom(path)
     analysis = compare_bom(bom, design)
     result["bom_analysis"] = analysis
     result["bom_findings"] = analysis["findings"]

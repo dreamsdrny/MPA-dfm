@@ -49,7 +49,7 @@ def copper_layers(design, outer_copper_um=35.0):
         outer = index in (1, count)
         copper_um = row.get("copper_um")
         source = row.get("source") or "叠构输入"
-        if copper_um is None and outer:
+        if copper_um is None and outer and outer_copper_um is not None:
             copper_um, source = outer_copper_um, "外层手工 copper_um"
         if copper_um is not None:
             copper_um = normalize_copper_um(copper_um)

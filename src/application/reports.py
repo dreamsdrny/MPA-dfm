@@ -6,11 +6,14 @@ from src.adapters import reports
 from src.application.manufacturing import require_project_sources
 from src.infrastructure.snapshots import copy_request, verify_sources
 from src.adapters.workbench_report import REPORT_FORMATS, REPORT_LABELS, default_report_name
+from src.domain.report_sheets import (OPTIONAL_SHEETS, OPTIONAL_SHEET_TITLES, excluded_sheets,
+                                      normalize_selection)
 from src.domain.verdict import VERDICT_LABELS
 from src.adapters.coordination_report import STATUS_LABELS
 
-__all__ = ["REPORT_FORMATS", "REPORT_LABELS", "STATUS_LABELS", "VERDICT_LABELS", "default_report_name", "export_brd_report",
-           "export_coordination", "export_report", "preview_coordination"]
+__all__ = ["OPTIONAL_SHEETS", "OPTIONAL_SHEET_TITLES", "REPORT_FORMATS", "REPORT_LABELS", "STATUS_LABELS",
+           "VERDICT_LABELS", "default_report_name", "excluded_sheets", "export_brd_report",
+           "export_coordination", "export_report", "normalize_selection", "preview_coordination"]
 
 
 def export_report(kind, path, pcb=None, smt=None, board_meta=None):

@@ -24,7 +24,7 @@ from src.application.pcb_inputs import (BRD_COMPONENT_CAP, CATEGORY_HINTS, DFM_F
                             FIELD_META, brd_design_values, brd_extra_values, layer_label,
                             surface_finish_choices)
 from src.ui.theme import COLORS
-from src.ui.widgets import combo_cell, entry_cell, scroll_area
+from src.ui.widgets import combo_cell, scroll_area
 from src.ui.responsive import FlowBar
 
 # 来源标签的显示文本与颜色
@@ -78,6 +78,7 @@ class ParamPanel(ttk.Frame):
         self.holes = {}
         self.layers = []
         self.stackup = []
+        self.material_stackup = []
         self.pad_metrics = {}
         self.silkscreen = {}
         self.silkscreen_to_outline = {}
@@ -88,6 +89,10 @@ class ParamPanel(ttk.Frame):
         self.surface_combo = None
         self.level_combo = None
         self._build()
+        self.board_type.trace_add("write", lambda *_: self._refresh_stackup())
+        self.surface_finish.trace_add("write", lambda *_: self._refresh_stackup())
+        for variable in (self.copper_um, self.entries["board_thickness"], self.entries["layer_count"]):
+            variable.trace_add("write", lambda *_: self._refresh_stackup())
         self._refresh_counter()
         self.set_board_available(False)
 
@@ -159,7 +164,7 @@ class ParamPanel(ttk.Frame):
                   text="仅补充未获取资料；未填写不使用默认值。极性/拼板按实际资料确认。"
                        ).pack(fill=tk.X, pady=(4, 0))
         self.sync_levels()
-        self.stackup_button = ttk.Button(manual, text="导入板厂确认叠构 JSON",
+        self.stackup_button = ttk.Button(manual, text="导入叠构 JSON（含 Stack-up Rigid CX）",
                                          command=self._import_stackup)
         self.stackup_button.pack(fill=tk.X, pady=(0, 6))
         self.design_summary = tk.StringVar(value="未获取设计数据")
@@ -200,7 +205,7 @@ class ParamPanel(ttk.Frame):
         ttk.Button(buttons, text="确认 / 覆盖所选层成品铜厚", command=self._confirm_layer_copper).pack(side=tk.LEFT)
         ttk.Button(buttons, text="恢复所选层 BRD 设计铜厚", command=self._restore_layer_copper).pack(side=tk.LEFT, padx=6)
         ttk.Label(section_stack, style="CardHint.TLabel", wraplength=330, justify=tk.LEFT,
-                  text="剖面图见右侧「叠构剖面」页；介质/阻焊厚度未给时只画示意带，数值仍为未获取，不参与判定。"
+                  text="剖面图见右侧「叠构剖面」页，随硬板/软板切换；非铜层按明确叠构显示，缺材料/厚度只作待确认示意。"
                   ).pack(fill=tk.X, pady=(4, 0))
 
         head = ttk.Frame(manual, style="Card.TFrame")
@@ -284,6 +289,7 @@ class ParamPanel(ttk.Frame):
         self._info["native_extraction"] = payload
         if not self.stackup_sources:
             self.stackup = []
+            self.material_stackup = []
             if self.copper_origin == "brd":
                 self._automatic_update = True
                 self.copper_um.set("")
@@ -299,6 +305,8 @@ class ParamPanel(ttk.Frame):
                 self.layers = list(value)
             elif key == "stackup" and not self.stackup_sources:
                 self.stackup = [dict(row) for row in value]
+            elif key == "material_stackup" and not self.stackup_sources:
+                self.material_stackup = [dict(row) for row in value]
             elif key == "copper_um" and self.copper_origin != "manual" and not self.stackup_sources:
                 self._automatic_update = True
                 self.copper_um.set("" if value is None else f"{value:g}")
@@ -384,10 +392,14 @@ class ParamPanel(ttk.Frame):
             self.stackup_tree.delete(*self.stackup_tree.get_children())
             self._stackup_signature = None
             self._stackup_rows = []
+            if self.stackup_view is not None:
+                self.stackup_view.set_data([], board_type=self.board_type.get() if self.board_type.get() in ("rigid", "flex") else "rigid")
+                self.stackup_view.detail.set("叠构/铜厚输入无效，已清除旧剖面；请核对后重新显示")
             return
         self._stackup_rows = rows
         missing = sum(row["copper_um"] is None for row in rows)
-        self.stackup_var.set(f"共 {len(rows)} 铜层 · 缺铜厚 {missing} 层 · 阻焊仅首尾外层"
+        board_label = "软板 FLEX · 覆盖膜/胶层/补强需明确资料" if self.board_type.get() == "flex" else "硬板 Rigid · 阻焊/介质按叠构显示"
+        self.stackup_var.set(f"{board_label}\n共 {len(rows)} 铜层 · 缺铜厚 {missing} 层"
                             if rows else "尚无逐层叠构：请导入板厂确认的铜层与铜厚")
         preview_rows = [(("外 " if row["outer"] else "内 ") + layer_label(row["index"], row["name"]),
                 "未获取" if row.get("design_copper_um", row.get("copper_um")) is None else f"{row.get('design_copper_um', row.get('copper_um')):g}",
@@ -395,15 +407,22 @@ class ParamPanel(ttk.Frame):
                 row["source"]) for row in rows]
         # 剖面还依赖板厚/表面处理/孔跨度；只看逐层表会漏掉这些变化。
         thickness = self.entries["board_thickness"].get().strip() or None
-        signature = (preview_rows, thickness, self.surface_finish.get(),
+        signature = (preview_rows, thickness, self.surface_finish.get(), self.board_type.get(), repr(self.material_stackup),
                      tuple(sorted((str(k), str(v)) for k, v in (self.holes or {}).items()
                                   if k.endswith("span_count"))))
         if signature == getattr(self, "_stackup_signature", None):
             return
         self._stackup_signature = signature
         if self.stackup_view is not None:
-            self.stackup_view.set_data(rows, board_thickness_mm=thickness,
-                                       surface_finish=self.surface_finish.get(), holes=self.holes)
+            try:
+                self.stackup_view.set_data(rows, board_thickness_mm=thickness,
+                                           surface_finish=self.surface_finish.get(), holes=self.holes,
+                                           board_type=self.board_type.get(), material_stackup=self.material_stackup)
+            except ValueError as exc:
+                self._stackup_signature = None
+                self.stackup_view.set_data([], board_type=self.board_type.get() if self.board_type.get() in ("rigid", "flex") else "rigid")
+                self.stackup_view.detail.set("材料叠构输入无效，未沿用旧剖面："+str(exc))
+                self.stackup_var.set("材料叠构输入无效："+str(exc))
         for status, color in (("brd", COLORS["primary"]), ("confirmed", "#D9822B"), ("missing", COLORS["faint"])):
             self.stackup_tree.tag_configure(status, foreground=color)
         # 确认/覆盖后重建行会丢选择；保留原选择，用户才能连续核对多层。
@@ -619,6 +638,8 @@ class ParamPanel(ttk.Frame):
         design["copper_um"] = normalize_copper_um(self.copper_um.get()) if self.copper_um.get().strip() else None
         design["layers"] = list(self.layers)
         design["stackup"] = [dict(row) for row in self.stackup]
+        design["material_stackup"] = [dict(row) for row in self.material_stackup]
+        design["board_type"] = self.board_type.get()
         design["_copper_confirmations"] = dict(self.copper_confirmations)
         for row in design["stackup"]:
             confirmed = self.copper_confirmations.get(row["name"])
@@ -681,6 +702,7 @@ class ParamPanel(ttk.Frame):
         self.copper_origin = "empty"
         self.layers = []
         self.stackup = []
+        self.material_stackup = []
         self.via_kind_unknown = []
         self.via_process_unknown = []
         for key in ("components", "holes", "pad_metrics", "silkscreen", "silkscreen_to_outline",
@@ -706,6 +728,7 @@ class ParamPanel(ttk.Frame):
         stack = info.get("stackup") or []
         if not self.stackup_sources:
             self.stackup = stack.get("layers", []) if isinstance(stack, dict) else stack
+            self.material_stackup = [dict(row) for row in info.get("material_stackup", [])]
         self.pad_metrics = info.get("pad_metrics") or {}
         self.silkscreen = info.get("silkscreen") or {}
         self.silkscreen_to_outline = info.get("silkscreen_to_outline") or {}
@@ -767,7 +790,7 @@ class ParamPanel(ttk.Frame):
         if not self._board_available:
             messagebox.showwarning("PCB 资料未就绪", "请先成功导入 BRD 或 Gerber，再补充逐层叠构", parent=self)
             return
-        path = filedialog.askopenfilename(parent=self, title="导入逐铜层叠构",
+        path = filedialog.askopenfilename(parent=self, title="导入叠构 JSON / Stack-up Rigid CX",
                                           filetypes=[("叠构 JSON", "*.json")])
         if not path:
             return
@@ -777,13 +800,26 @@ class ParamPanel(ttk.Frame):
             imported = import_stackup(path, current_count, self.copper_um.get())
             # 缺失外层铜厚仍让 read_design() 使用当前手工值，而非固化导入时的值。
             self.stackup = imported["rows"]
+            self.material_stackup = imported["material_stackup"]
             self.stackup_sources = imported["input_fingerprints"]
+            if imported["board_thickness_mm"] is not None:
+                self._set("board_thickness", imported["board_thickness_mm"])
+                source_note = imported.get("source_note") or "板厂叠构JSON板厚"
+                confidence = "medium" if source_note.startswith("Rigid CX") else "high"
+                self.set_origin("board_thickness", "manual", {"source": source_note, "confidence": confidence})
+            if imported["board_type"]:
+                self.board_type.set(imported["board_type"])
+                self.sync_levels()
             self._set("layer_count", imported["count"])
             self.set_origin("layer_count", "manual")
             self._refresh_counter()
             # 触发对话框现有输入变化监听，丢弃旧报告。
             self.copper_um.set(self.copper_um.get())
             self._refresh_stackup()
-            self._set_brd_status(f"已导入 {imported['count']} 铜层叠构；缺铜厚/实测值的层将标待确认")
+            warnings = imported.get("warnings") or []
+            message = f"已导入 {imported['count']} 铜层叠构；缺铜厚/实测值的层将标待确认"
+            if warnings:
+                message += "；来源提示：" + warnings[0] + (f"（共 {len(warnings)} 条）" if len(warnings) > 1 else "")
+            self._set_brd_status(message)
         except (ValueError, TypeError, OSError) as exc:
             messagebox.showwarning("叠构导入失败", str(exc), parent=self)

@@ -278,7 +278,8 @@ class GerberPanel(ttk.Frame):
             import webbrowser
             webbrowser.open(Path(path).as_uri())
 
-    def export(self, ext=".xlsx", hide_low_priority=False, preview=False, selected_path=None):
+    def export(self, ext=".xlsx", hide_low_priority=False, preview=False, selected_path=None,
+               selected_sheets=None):
         if not self.last_result:
             return
         from tempfile import mkdtemp
@@ -291,6 +292,8 @@ class GerberPanel(ttk.Frame):
             from src.ui.report_dialog import choose_report
             selected=("pcb",selected_path) if selected_path else choose_report(self.winfo_toplevel(),["pcb"],str(source),"pcb")
             path=selected[1] if selected else None
+            if selected and len(selected) > 2:
+                selected_sheets = selected[2]
         if not path:
             return
         target = Path(path).resolve()
@@ -302,6 +305,8 @@ class GerberPanel(ttk.Frame):
                 return
         meta = {"board_name": source.stem, "gerber_path": str(source), "rule_set": "独立 Gerber 几何检查",
                 "hide_low_priority": hide_low_priority}
+        if selected_sheets is not None:
+            meta["report_sheets"] = list(selected_sheets)
         def done(paths):
             if preview:
                 if revision == self.revision:

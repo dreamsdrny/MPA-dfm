@@ -15,11 +15,12 @@ def enrich_design(design, payload):
     if not design.get("_stackup_manual"):
         # A previous successful extraction is not this run's native evidence.
         design["stackup"] = []
+        design["material_stackup"] = []
         if "copper_um" not in manual:
             design["copper_um"] = None
             sources.pop("copper_um", None)
     for key, value in payload.get("updates", {}).items():
-        if key in manual or key in ("stackup", "copper_um") and design.get("_stackup_manual"):
+        if key in manual or key in ("stackup", "copper_um", "material_stackup") and design.get("_stackup_manual"):
             continue
         design[key] = deepcopy(value)
         sources[key] = dict(source="BRD extracta " + ("LAYER_THICKNESS（叠构设计值，非实测）" if key in ("stackup", "copper_um") else key), confidence="high")

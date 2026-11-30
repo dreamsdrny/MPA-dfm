@@ -72,7 +72,11 @@ def prepare_native_nc(manifest, aligned):
 
 def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="rigid", capability_level="standard",
                               editor_path="", odb_exporter="", out_dir="", geometry_options=None,
-                              design_unit="", coordinate_dir="", timeout=180, progress=None, allow_partial_sources=False):
+                              design_unit="", coordinate_dir="", timeout=180, progress=None, allow_partial_sources=False,
+                              prechecked_result=None):
+    # Stage 4 is complete before any exporter starts. Direct legacy callers
+    # still get the same design checks without constructing a precheck result.
+    result = deepcopy(prechecked_result) if prechecked_result is not None else analyze_design(design, board_type, capability_level, factory)
     manifest = export_brd_manufacturing(brd_path, out_dir or str(Path(brd_path).resolve().parent/"Manufacturing_DFM"),
                                        editor_path, odb_exporter, timeout, progress)
     verify_export_manifest(manifest)
@@ -81,11 +85,11 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
     # Native mode never falls back to a previous/external NC directory on failure.
     options.pop("drill_directory", None)
     options.pop("drills", None)
-    result = analyze_design(design, board_type, capability_level, factory)
     result.update(input_brd=str(Path(brd_path).resolve()), analyzed_at=datetime.now().isoformat(timespec="seconds"),
                   manufacturing_export=manifest, geometry_input_source="当前 BRD 原生一键制造导出",
                   geometry_complete=False)
-    result = attach_locations(result, brd_path, design_unit=design_unit, extra_dirs=[coordinate_dir] if coordinate_dir else [])
+    if prechecked_result is None:
+        result = attach_locations(result, brd_path, design_unit=design_unit, extra_dirs=[coordinate_dir] if coordinate_dir else [])
     coverage = _stage_coverage(manifest)
     stages = manifest["stages"]
     geometry, objects = None, None
@@ -186,6 +190,11 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
         coverage.append(dict(rule="manufacturing_geometry_unavailable", status="missing",
                              note="BRD参数已比较；未取得可执行的制造几何", required_data="Gerber/ODB++或可用原生导出器"))
     result.setdefault("geometry_coverage", []).extend(coverage)
+    if progress:
+        progress("export_consistency")
+    from src.application.export_consistency import reconcile_native_exports, attach_export_consistency
+    consistency = reconcile_native_exports(manifest, design, design.get("_native_payload") or {}, geometry, options)
+    attach_export_consistency(result, consistency)
     result["geometry_requirements"] = [dict(r) for r in result["geometry_coverage"] if r["status"] != "measured"]
     for row in result["geometry_coverage"]:
         if row["status"] in ("incomplete", "missing"):

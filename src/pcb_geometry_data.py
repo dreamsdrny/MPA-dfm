@@ -60,7 +60,7 @@ def geometry_template(brd_path, drill_directory=""):
                                       complete=False, pads=[]),
                     via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
                                       complete=False, vias=[]),
-                    layer_roles={}, outline_role=None, manufacturing_measurements=[],
+                    layer_roles={}, outline_role=None, native_odb_step=None, native_odb_alignment_confirmed=False, manufacturing_measurements=[],
                     test_pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, pads=[]),
                     trace_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, traces=[])),
                 _measurement_instructions=[

@@ -53,13 +53,23 @@ def append_smt_sheets(wb, result, prefix="", *, pictures=True):
     if result.get("bom_analysis"):
         bom_sheet = wb.create_sheet(prefix + "BOM核对")
         bom_sheet.append(["位号", "BOM面", "封装", "料号", "DNP", "状态", "冲突/缺失", "BOM来源", "BOM SHA256", "BRD面", "逐字段核对",
-                          "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明"])
+                          "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明", "对象分类"])
         bom = result["bom_analysis"]
         for row in result["bom_analysis"]["rows"]:
             bom_sheet.append([row.get(k) for k in ("refdes", "side", "footprint", "part_number", "dnp", "status")]
                              + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"], row.get("brd_side", row.get("cad_side", "")), str(row.get("field_states", {})),
                                 bom.get("input_brd", ""), bom.get("input_brd_sha256", ""), "是" if bom.get("inventory_complete") else "否",
-                                bom.get("inventory_reason") or bom.get("inventory_source", "")])
+                                bom.get("inventory_reason") or bom.get("inventory_source", ""), row.get("object_role", "")])
+        quantities = wb.create_sheet(prefix+"BOM数量与重复")
+        quantities.append(["类型", "原始行", "位号/原文", "声明数量", "展开数量", "状态/记录"])
+        for row in bom.get("quantity_checks", []):
+            quantities.append(["数量", row["source_row"], row["refdes_text"], row["raw_quantity"], row["expanded_count"], row["status"]])
+        for row in bom.get("duplicate_bom_records", []):
+            quantities.append(["重复位号", row.get("source_row"), row.get("refdes"), row.get("quantity"), "", str(row)])
+        for cells in quantities:
+            for cell in cells:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for row in bom_sheet:
             for cell in row:
                 if isinstance(cell.value,str):

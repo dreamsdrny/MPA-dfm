@@ -72,7 +72,7 @@ def build_smt_sources(design, pcb_result=None, bom_path="", gerber_dir="", outpu
         else:
             bounds[key] = row
     properties = {row["refdes"].upper(): row for row in objects.get("properties", [])}
-    bom = read_bom(bom_path, strict=True) if bom_path else {"rows": [], "columns": {}, "warnings": []}
+    bom = read_bom(bom_path, strict="audit") if bom_path else {"rows": [], "columns": {}, "warnings": []}
     bom_map = {row["refdes"].upper(): row for row in bom["rows"]}
     columns = set(bom.get("columns", {}).values())
     errors.extend(bom.get("warnings", []))
@@ -94,6 +94,8 @@ def build_smt_sources(design, pcb_result=None, bom_path="", gerber_dir="", outpu
         if bom_path and b is None:
             conflicts.append("BOM 未找到位号")
         if b:
+            if b.get("duplicate_refdes") or b.get("quantity_state") in ("conflict", "invalid"):
+                conflicts.append("BOM位号重复或数量不一致，未采用为已核实装配对象")
             if b.get("side") and b["side"] != side:
                 conflicts.append("BOM 面别与 BRD 冲突")
             if b.get("footprint") and placement.get("footprint") and b["footprint"].strip().upper() != placement["footprint"].strip().upper():

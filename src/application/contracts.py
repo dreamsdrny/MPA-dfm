@@ -25,3 +25,4 @@ class PCBAnalysisRequest:
     extract_native: bool = True
     native_data: dict | None = None
     allow_partial_sources: bool = False
+    bom_path: str = ""

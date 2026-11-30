@@ -86,10 +86,59 @@ def _write_kv(ws, start_row, col, pairs, key_font=None, border=None):
     return r
 
 
-def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pictures=True):
-    """Build the PCB workbook in memory, reusable by the combined DFM report."""
+def _needs_detail_page(group: dict) -> bool:
+    """True when a grouped finding has its own坐标/实测明细可看。
+
+    缺数据/未接入/部分检查的“提示型”问题只有参数状态，没有可展开的实测
+    坐标；以前给每条都建一个 IssueN 页，几十页几乎全空。这类记录保留在
+    Issue summary 与能力库覆盖里，不再单独占页。
+    """
+    if group.get("coordinate_count"):
+        return True
+    if str(group.get("status") or "") == "info":
+        return False
+    return str(group.get("coverage_state") or "") not in (
+        "缺数据", "未接入", "部分检查", "已取得数据")
+
+
+def _apply_sheet_selection(wb, exclude_sheets) -> None:
+    """Remove user-deselected worksheets, keeping the workbook usable."""
+    for title in exclude_sheets or []:
+        if title in wb.sheetnames:
+            wb.remove(wb[title])
+    if not wb.sheetnames:
+        raise ValueError("报告 Sheet 不能全部排除，请至少保留一项")
+    wb.active = 0
+
+
+def _write_report_directory(wb) -> None:
+    """Main 末尾列出现有 Sheet 及链接，避免读者在几十页里翻找。"""
+    if "Main" not in wb.sheetnames:
+        return
+    ws = wb["Main"]
+    row = ws.max_row + 2
+    ws.cell(row=row, column=2, value="报告目录").font = Font(name="Arial", size=11, bold=True, color="1F3864")
+    for name in wb.sheetnames:
+        if name == "Main":
+            continue
+        row += 1
+        cell = ws.cell(row=row, column=2, value=name)
+        cell.hyperlink = f"#'{name}'!A1"
+        cell.font = Font(color="0563C1", underline="single")
+
+
+def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pictures=True,
+                       exclude_sheets: Optional[List[str]] = None):
+    """Build the PCB workbook in memory, reusable by the combined DFM report.
+
+    ``exclude_sheets`` 是报告层给出的标题排除列表；未知标题忽略，全部排除
+    时报错而不是产出空工作簿。
+    """
     analysis = _clean_value(analysis or {})
     board_meta = _clean_value(board_meta or {})
+    if exclude_sheets is None:
+        from src.domain.report_sheets import excluded_sheets
+        exclude_sheets = excluded_sheets(board_meta.get("report_sheets"))
     issues: List[dict] = analysis.get("issues", [])
     risk = analysis.get("risk", {})
     info_stats = analysis.get("info_stats", {})
@@ -100,21 +149,78 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     if stackup:
         from openpyxl.drawing.image import Image as ExcelImage
         from src.adapters.stackup_picture import render_stackup
+        from src.domain.stackup_visual import build_visual
+        section_options = dict(board_type=analysis.get("board_type", "rigid"), material_stackup=analysis.get("material_stackup"),
+            board_thickness_mm=analysis.get("board_thickness_mm") if analysis.get("board_thickness_mm") is not None else next(
+                (item.get("design") for item in analysis.get("items", []) if item.get("field") == "board_thickness"), None),
+            surface_finish=analysis.get("surface_finish") or board_meta.get("surface_finish", ""), holes=analysis.get("holes"))
+        visual = build_visual(stackup, **section_options)
         section = wb.create_sheet("叠构剖面")
-        section.append(["铜层", "BRD设计 μm", "采用 μm", "外/内", "来源", "剖面依据"])
+        section.append(["铜层", "设计 μm", "采用 μm", "外/内", "来源", "剖面依据"])
         for row in stackup:
-            section.append([f"L{row['index']} {row['name']}", row.get("design_copper_um", row.get("copper_um")),
+            name = str(row.get("name") or "")
+            label = name if name.upper() == f"L{row['index']}" else f"L{row['index']} {name}"
+            section.append([label, row.get("design_copper_um", row.get("copper_um")),
                             row.get("copper_um"), "外层" if row.get("outer") else "内层", row.get("source", ""),
-                            "厚度未获取" if row.get("copper_um") is None else "按已知铜厚等比"])
+                             "厚度未获取" if row.get("copper_um") is None else "按已知铜厚等比"])
+        section.append([])
+        section.append(["板类型", visual["board_type_label"]])
+        section.append(["板厚 mm", visual["board_thickness_mm"] if visual["board_thickness_mm"] is not None else "未获取"])
+        section.append(["厚度口径", "设计/供应商标称值，不等于压合后实测成品板厚"])
+        section.append(["非铜层", "材料", "厚度 μm", "位置", "来源", "范围 / 是否示意"])
+        for band in visual["bands"]:
+            if band["kind"] in ("copper", "finish"):
+                continue
+            section.append([band["label"], band.get("material") or "未获取", band["thickness_um"],
+                            {"TOP": "顶面", "BOTTOM": "底面"}.get(band.get("side"))
+                            or f"L{band.get('after_layer', '?')} 之后", band.get("source", ""),
+                            "待确认示意" if band.get("schematic") else band.get("scope") or "明确叠构资料"])
         section.freeze_panes = "A2"
         for column, width in zip("ABCDEF", (28, 15, 12, 10, 42, 26)):
             section.column_dimensions[column].width = width
-        picture = ExcelImage(render_stackup(stackup, board_thickness_mm=next(
-            (item.get("design") for item in analysis.get("items", []) if item.get("field") == "board_thickness"), None),
-            surface_finish=board_meta.get("surface_finish", "")))
-        picture.width, picture.height = 920, picture.height
+        picture = ExcelImage(render_stackup(stackup, **section_options))
+        picture.height = picture.height * 920 / picture.width
+        picture.width = 920
         section.add_image(picture, "H2")
-        section["H1"] = "剖面图：铜厚按已知值等比；介质/阻焊厚度未提供时仅示意，数值仍为未获取"
+        section["H1"] = visual["board_type_label"]+" · "+visual["scale_note"]
+
+        # 叠构图：把同一份 Rigid/Flex 截面数据按“从上到下”的物理层序列成表，
+        # 供压合/工程核对；与剖面图同源，未知材料/厚度仍写“待确认”。
+        kind_labels = {"copper": "铜层", "dielectric": "介质", "mask": "阻焊", "coverlay": "覆盖膜",
+                       "adhesive": "胶层", "stiffener": "补强", "finish": "表面处理"}
+        diagram = wb.create_sheet("叠构图", 2)
+        diagram.append(["序号", "层 / 结构", "类型", "材料", "厚度 μm", "位置", "来源", "显示说明"])
+        for number, band in enumerate(visual["bands"], 1):
+            if band.get("side") == "TOP":
+                position = "顶面"
+            elif band.get("side") == "BOTTOM":
+                position = "底面"
+            elif band["kind"] == "copper":
+                position = "外层" if band.get("outer") else "内层"
+            elif band.get("after_layer") is not None:
+                position = f"L{band['after_layer']} 之后"
+            else:
+                position = ""
+            diagram.append([number, band.get("label", ""), kind_labels.get(band["kind"], band["kind"]),
+                            band.get("material") or ("未获取" if band["kind"] not in ("copper", "finish") else ""),
+                            band.get("thickness_um") if band.get("thickness_um") is not None else "待确认",
+                            position, band.get("source", ""),
+                            ("厚度待确认" if band.get("thickness_um") is None else "已知叠构铜厚（非实测）")
+                            if band["kind"] == "copper"
+                            else "待确认示意" if band.get("schematic") else band.get("scope") or "明确叠构资料"])
+        diagram.append([])
+        diagram.append(["板类型", visual["board_type_label"], "", "", "", "", "", ""])
+        diagram.append(["板厚 mm", visual["board_thickness_mm"] if visual["board_thickness_mm"] is not None else "未获取"])
+        diagram.append(["说明", visual["scale_note"]])
+        for note in visual.get("notes") or []:
+            diagram.append(["提示", note])
+        diagram.freeze_panes = "A2"
+        for column, width in zip("ABCDEFGH", (6, 30, 12, 30, 12, 12, 44, 24)):
+            diagram.column_dimensions[column].width = width
+        diagram_picture = ExcelImage(render_stackup(stackup, **section_options))
+        diagram_picture.height = diagram_picture.height * 760 / diagram_picture.width
+        diagram_picture.width = 760
+        diagram.add_image(diagram_picture, "J2")
     component_sheet = wb.create_sheet("BRD器件坐标")
     component_sheet.append(COMPONENT_HEADERS)
     for component in analysis.get("component_coordinates", []):
@@ -272,7 +378,13 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     ws.cell(row=2, column=2, value=f"板厂: {analysis.get('factory_label','')}   "
                                    f"板类型: {analysis.get('board_type_label','')}   "
                                    f"能力等级: {analysis.get('capability_label','')}")
-    ws.cell(row=3, column=2, value=f"铜厚: {_fmt(analysis.get('copper_um'))}um")
+    if analysis.get("copper_um") is not None:
+        copper_text = f"{_fmt(analysis.get('copper_um'))}um"
+    elif stackup:
+        copper_text = "按叠构逐层，见「叠构剖面」"
+    else:
+        copper_text = "未获取"
+    ws.cell(row=3, column=2, value=f"铜厚: {copper_text}")
 
     comps = _components_dict(analysis.get("components"))
     holes = analysis.get("holes") or {}
@@ -381,12 +493,16 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     issue_pages = grouped
     picture_context = IssuePictureContext(pcb=analysis)
     picture_entries = pcb_entries(analysis, grouped)
+    pending_summary_rows = []
     for idx, it in enumerate(issue_pages, 1):
         r = start + idx
         detail_sheet = f"Issue{idx}"
         ws2.cell(row=r, column=1, value=idx)
         code_cell = ws2.cell(row=r, column=2, value=f"{it.get('rule','')} [{it.get('code','')}]")
-        code_cell.hyperlink = f"#'{detail_sheet}'!A1"
+        if _needs_detail_page(it):
+            code_cell.hyperlink = f"#'{detail_sheet}'!A1"
+        else:
+            pending_summary_rows.append(r)
         code_cell.font = Font(color="0563C1", underline="single")
         ws2.cell(row=r, column=3, value=it.get("description", ""))
         ws2.cell(row=r, column=4, value=it.get("suggestion", ""))
@@ -434,7 +550,12 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     ws3.cell(row=3, column=6, value="装配工艺").font = section_font
     ws3.cell(row=4, column=6, value="详细资料")
     ws3.cell(row=4, column=7, value="数值")
-    style_header(ws3, 4, 4)
+    for c in (6, 7):
+        cell = ws3.cell(row=4, column=c)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = center
+        cell.border = border
     r2 = 5
     for k, v in info_stats.get("assembly", {}).items():
         ws3.cell(row=r2, column=6, value=k).border = border
@@ -453,6 +574,8 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
                        "X(mm)", "Y(mm)", "实测", "要求", "单位", "坐标来源"]
     locations = analysis.get("problem_locations", [])
     for idx, it in enumerate(issue_pages, 1):
+        if not _needs_detail_page(it):
+            continue
         wsd = wb.create_sheet(f"Issue{idx}")
         wsd.cell(row=1, column=1, value=f"DFM 报告 - 问题 {idx}").font = title_font
         wsd.column_dimensions["B"].width = 26
@@ -576,6 +699,11 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
         wsv.cell(row=row + 2, column=1,
                  value="缺数据/未接入项需要补资料或人工核对，不计入通过项；已判定项的结论不受影响。")
 
+    # 提示型问题没有可展开的实测坐标，链接到能力库覆盖；判断依据仍留在 Issue summary。
+    if pending_summary_rows and "能力库覆盖" in wb.sheetnames:
+        for r in pending_summary_rows:
+            ws2.cell(row=r, column=2).hyperlink = "#'能力库覆盖'!A1"
+
     comps = _components_dict(analysis.get("components"))
     if comps.get("ok") and comps.get("refdes"):
         wsc = wb.create_sheet("器件清单")
@@ -596,6 +724,18 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
             wsc.cell(row=4 + idx, column=3, value=prefix_cat.get(_refdes_prefix(ref), "")).border = border
 
     _sanitize_workbook(wb)
+    if analysis.get("workflow_stages"):
+        workflow = wb.create_sheet("BRD七阶段流程")
+        workflow.append(["阶段", "名称", "执行状态", "说明", "运行ID", "BRD SHA256"])
+        snap = analysis.get("design_snapshot", {})
+        for row in analysis["workflow_stages"]:
+            workflow.append([row["key"], row["label"], row["status"], row["note"], snap.get("run_id", ""), snap.get("brd_sha256", "")])
+    if analysis.get("export_consistency"):
+        export = wb.create_sheet("同源导出一致性")
+        export.append(["检查键", "状态", "范围", "实测", "要求", "来源", "说明"])
+        for row in analysis["export_consistency"]["checks"]:
+            export.append([str(row.get(k, "")) if isinstance(row.get(k), (dict, list)) else row.get(k, "")
+                           for k in ("check_key", "status", "scope", "measured", "capability", "source", "note")])
     if analysis.get("inspection_states"):
         state_sheet = wb.create_sheet("统一检查状态")
         state_sheet.append(["检查键", "检查项", "数据/检查阶段", "判定", "范围", "来源", "全板完整", "未检查原因 / 所需资料", "已取得量测"])
@@ -613,25 +753,34 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     if analysis.get("bom_analysis"):
         sheet = wb.create_sheet("BOM与BRD器件核对")
         sheet.append(["位号", "料号", "封装", "BOM面别", "DNP", "核对状态", "问题", "BOM来源", "BOM SHA256", "BRD面别", "逐字段核对",
-                      "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明"])
+                      "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明", "对象分类"])
         bom = analysis["bom_analysis"]
         for row in bom["rows"]:
             sheet.append([row.get(k, "") for k in ("refdes", "part_number", "footprint", "side", "dnp", "status")]
                          + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"], row.get("brd_side", row.get("cad_side", "")), str(row.get("field_states", {})),
                             bom.get("input_brd", ""), bom.get("input_brd_sha256", ""), "是" if bom.get("inventory_complete") else "否",
-                            bom.get("inventory_reason") or bom.get("inventory_source", "")])
+                            bom.get("inventory_reason") or bom.get("inventory_source", ""), row.get("object_role", "")])
+        quantity = wb.create_sheet("BOM数量与重复")
+        quantity.append(["类型", "原始行", "位号/原文", "声明数量", "展开数量", "状态/记录"])
+        for row in bom.get("quantity_checks", []):
+            quantity.append(["数量", row["source_row"], row["refdes_text"], row["raw_quantity"], row["expanded_count"], row["status"]])
+        for row in bom.get("duplicate_bom_records", []):
+            quantity.append(["重复位号", row.get("source_row"), row.get("refdes"), row.get("quantity"), "", str(row)])
         detail = wb.create_sheet("BOM核对问题")
         detail.append(["状态", "位号", "检查", "原因", "来源"])
         for row in analysis.get("bom_findings", []):
             detail.append([row.get(k, "") for k in ("status", "refdes", "rule", "reason", "source")])
         _sanitize_workbook(wb)
+    _apply_sheet_selection(wb, exclude_sheets)
+    _write_report_directory(wb)
     _sanitize_workbook(wb)
     return wb
 
 
 def generate_dfm_excel(analysis: dict, output_path: str,
-                       board_meta: Optional[dict] = None) -> str:
-    wb = build_dfm_workbook(analysis, board_meta)
+                       board_meta: Optional[dict] = None,
+                       *, exclude_sheets: Optional[List[str]] = None) -> str:
+    wb = build_dfm_workbook(analysis, board_meta, exclude_sheets=exclude_sheets)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     wb.save(output_path)
     return output_path

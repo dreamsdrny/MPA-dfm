@@ -191,6 +191,10 @@ def export_brd_manufacturing(brd_path, out_dir, editor_path="", odb_exporter="",
                 raise ValueError("源 BRD 在导出期间变化，不能合并本次制造结果")
     for entry in manifest["stages"].values():
         if entry["status"] == "exported":
+            if entry.get("directory"):
+                marker = Path(entry["directory"])/"source.json"
+                if marker.is_file():
+                    manifest["artifacts"].append(dict(path=str(marker), sha256=file_sha256(marker)))
             for file in entry["files"]:
                 p = Path(file)
                 if p.resolve().is_relative_to(run_dir):
@@ -212,6 +216,13 @@ def verify_export_manifest(manifest):
     if not manifest.get("source_unchanged") or file_sha256(manifest["brd"]) != manifest["brd_sha256"]:
         raise ValueError("源 BRD 与制造导出快照不一致，请重新分析")
     root = Path(manifest["directory"]).resolve()
+    recorded = {str(Path(row["path"]).resolve()) for row in manifest["artifacts"]}
+    for kind, stage in manifest["stages"].items():
+        if stage.get("source_brd_sha256") != manifest["brd_sha256"]:
+            raise ValueError("导出阶段BRD哈希不一致："+kind)
+        if stage.get("status") == "exported":
+            if not stage.get("files") or any(str(Path(p).resolve()) not in recorded for p in stage["files"]):
+                raise ValueError("导出阶段产物未纳入本轮哈希快照："+kind)
     for item in manifest["artifacts"]:
         path = Path(item["path"]).resolve()
         if not path.is_relative_to(root) or not path.is_file() or file_sha256(path) != item["sha256"]:
