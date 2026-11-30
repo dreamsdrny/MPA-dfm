@@ -52,10 +52,14 @@ def append_smt_sheets(wb, result, prefix="", *, pictures=True):
         detail.append(["", "资料核对", "数据不足", "", "", "", "", "", "", "", "", "", "", "", error])
     if result.get("bom_analysis"):
         bom_sheet = wb.create_sheet(prefix + "BOM核对")
-        bom_sheet.append(["位号", "面", "封装", "料号", "DNP", "状态", "冲突/缺失", "BOM来源", "SHA256"])
+        bom_sheet.append(["位号", "BOM面", "封装", "料号", "DNP", "状态", "冲突/缺失", "BOM来源", "BOM SHA256", "BRD面", "逐字段核对",
+                          "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明"])
+        bom = result["bom_analysis"]
         for row in result["bom_analysis"]["rows"]:
             bom_sheet.append([row.get(k) for k in ("refdes", "side", "footprint", "part_number", "dnp", "status")]
-                             + ["；".join(row.get("issues", [])), result["bom_analysis"]["path"], result["bom_analysis"]["source_sha256"]])
+                             + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"], row.get("brd_side", row.get("cad_side", "")), str(row.get("field_states", {})),
+                                bom.get("input_brd", ""), bom.get("input_brd_sha256", ""), "是" if bom.get("inventory_complete") else "否",
+                                bom.get("inventory_reason") or bom.get("inventory_source", "")])
         for row in bom_sheet:
             for cell in row:
                 if isinstance(cell.value,str):

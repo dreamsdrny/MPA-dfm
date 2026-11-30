@@ -53,11 +53,11 @@ def check_source_bundle(output):
             result = dialog.last_result
             if not result or result["analysis_mode"] != "gerber_odb" or result["bom_analysis"]["total"] != 2:
                 raise ValueError("Gerber/ODB++/BOM没有同时参与分析")
-            if result["releasable"] or not any(r["status"] == "fail" for r in result["bom_findings"]):
-                raise ValueError("BOM冲突未检出或出现错误放行")
+            if result["releasable"] or result["bom_analysis"]["brd_total"] != 0 or result["bom_analysis"]["matched"]:
+                raise ValueError("无BRD时错误采用其他来源器件或出现错误放行")
             verify_analysis_sources(result)
             export_report("pcb", output.with_suffix(".xlsx"), pcb=result)
-            outcomes.append(dict(mode="gerber_odb_bom", bom_total=2, bom_conflict_detected=True, releasable=False))
+            outcomes.append(dict(mode="gerber_odb_bom", bom_total=2, brd_inventory_unavailable=True, bom_match_count=0, releasable=False))
     finally:
         if dialog:
             dialog._finish_close()

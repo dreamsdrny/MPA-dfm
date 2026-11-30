@@ -11,6 +11,11 @@ from src.pcb_object_checks import scan_object_checks
 
 
 def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None):
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__, "_analyze_odb", (path, step, object_rules, scan_limits, preview_path, geometry_options), timeout=180)
+
+
+def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None):
     started = perf_counter()
     before = source_fingerprint(path)
     layout = parse_odb(path, step=step)

@@ -103,7 +103,7 @@ def odb_view(path, step=None, issues=(), aligned=None):
                 step=data.get("selected_step", ""), steps=model["steps"])
 
 
-def result_view(result, kind="gerber"):
+def result_view(result, kind="gerber", source_id=None):
     """分析完成后按同一批资料重建查看器图形，保证看到的是本轮判定用的文件。"""
     result = deepcopy(result or {})
     from src.application.pcb_workflow import verify_analysis_sources
@@ -116,6 +116,21 @@ def result_view(result, kind="gerber"):
             from src.adapters.manufacturing_export import verify_export_manifest
             verify_export_manifest(result["manufacturing_export"])
     verify_snapshot()
+    registry = result.get("geometry_sources", {})
+    selected_id = source_id or result.get("primary_" + kind + "_source_id")
+    if selected_id:
+        selected = registry.get(selected_id)
+        if not selected or selected["kind"] != kind:
+            raise ValueError("请选择本轮有效制造来源")
+        result["problem_locations"] = [r for r in result.get("problem_locations", [])
+            if r.get("source_id") == selected_id and r.get("coordinate_frame_id") == selected["coordinate_frame_id"]]
+        result["issues"] = []
+        issues = _issue_rows(result)
+        payload = (odb_view(selected["path"], step=selected.get("step") or (result.get("odb_object_result") or {}).get("selected_step"), issues=issues)
+                   if kind == "odb" else gerber_view(selected["path"], issues=issues))
+        payload["source_id"] = selected_id
+        verify_snapshot()
+        return payload
     # Multiple independent sources must not have each other's issue markers
     # painted onto an unverified coordinate system. Filter by durable source.
     locations = result.get("problem_locations", [])

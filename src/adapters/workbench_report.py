@@ -124,7 +124,7 @@ def build_combined_workbook(pcb, smt, board_meta=None):
                          it["advice"], it["source"] or "未提供"])
     for finding in smt.get("bom_findings", []):
         rows.append(["SMT/BOM", "", finding["rule"], finding["severity"], STATUSES[finding["status"]],
-                     finding.get("refdes"), "精确位号/封装/面别/DNP", "", finding["reason"], "核对同版 BOM/CAD", finding["source"]])
+                     finding.get("refdes"), "精确位号/封装/面别/DNP", "", finding["reason"], "核对BOM与当前BRD器件", finding["source"]])
     for finding in smt.get("assembly_findings",[]):
         rows.append(["SMT/装配",finding.get("id"),finding["label"],finding["severity"],STATUSES[finding["status"]],
             finding.get("actual"),finding.get("requirement"),finding.get("unit"),finding["reason"],finding.get("advice"),finding["source"]])
@@ -400,11 +400,13 @@ def _write_csv(path, kind, pcb, smt, board_meta):
                 write("问题坐标", "PCB", pcb, row)
             for row in pcb.get("hole_measurements", []):
                 write("孔工艺实测", "PCB", pcb, dict(row, note=row.get("note", "")+"；规则来源："+row.get("rule_source", "")))
+            for row in pcb.get("manufacturing_measurements", []):
+                write("制造检查实测", "PCB", pcb, dict(row, item=row.get("item"), note=row.get("note", "")+"；规则路径："+row.get("capability_path", "")))
             for row in pcb.get("bom_findings", []):
                 write("BOM核对问题", "PCB", pcb, dict(item=row.get("rule"), status=row.get("status"),
                     source=row.get("source"), refdes=row.get("refdes"), note=row.get("reason", "")))
             for row in (pcb.get("bom_analysis") or {}).get("rows", []):
-                write("BOM/CAD身份", "PCB", pcb, dict(item=row.get("refdes"), status=row.get("status"),
+                write("BOM/BRD器件身份", "PCB", pcb, dict(item=row.get("refdes"), status=row.get("status"),
                     note="；".join(row.get("issues", [])), source=(pcb.get("bom_analysis") or {}).get("path", "")))
             for row in pcb.get("component_coordinates", []):
                 write("器件坐标", "PCB", pcb, row)

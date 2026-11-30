@@ -5,16 +5,20 @@ from pathlib import Path
 
 
 def fingerprint(path):
+    from src.infrastructure.cancellation import checkpoint
+    checkpoint()
     from src.infrastructure.archives import InputContainer
     path = Path(path)
     digest = hashlib.sha256()
     if path.is_file():
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checkpoint()
                 digest.update(block)
     elif path.is_dir():
         with InputContainer(path) as container:
             for name in container.names:
+                checkpoint()
                 digest.update(name.encode("utf-8") + b"\0")
                 digest.update(hashlib.sha256(container.read(name)).digest())
     else:

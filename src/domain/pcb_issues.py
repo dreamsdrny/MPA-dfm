@@ -614,7 +614,8 @@ def issue_identity(issue: dict) -> tuple:
     rule_key = issue.get("rule_id") or rule or str(issue.get("rule", ""))
     return (rule_key, str(issue.get("unit", "")), value_key(required_value(issue)),
             issue.get("comparison", ""), issue.get("decision_scope", ""), issue.get("coverage_state", ""),
-            issue.get("rule_sha256", ""), issue.get("limit_id", ""))
+            issue.get("rule_sha256", ""), issue.get("limit_id", ""),
+            issue.get("source_id", ""), issue.get("coordinate_frame_id", ""))
 
 
 def group_issues(issues: List[dict], locations: Optional[List[dict]] = None) -> List[dict]:

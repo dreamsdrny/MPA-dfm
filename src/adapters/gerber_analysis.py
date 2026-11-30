@@ -51,6 +51,8 @@ def identify_layer(path, header):
             return "unknown"  # 内层/面别不明的阻焊不套到顶层
         if fields[0] == "PASTE":
             return "paste_top" if "TOP" in fields else "paste_bottom" if "BOT" in fields or "BOTTOM" in fields else "unknown"
+        if fields[0] == "COVERLAY":
+            return "coverlay_top" if "TOP" in fields else "coverlay_bottom" if "BOT" in fields or "BOTTOM" in fields else "unknown"
     side = "bottom" if (re.search(r"(?:^|[_ ,.-])(?:BOTTOM|BOT|B)(?:$|[_ ,.-])", content) or
                         re.search(r"(?:^|[-_])B[-_](?:CU|MASK|SILKS|PASTE)", name)) else "top"
     extensions = {".gto":"silkscreen_top", ".gbo":"silkscreen_bottom", ".gts":"mask_top",
@@ -164,7 +166,14 @@ def _centerline(obj):
 
 
 def read_film(path):
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__, "_read_film", (path,), timeout=120)
+
+
+def _read_film(path):
     path = Path(path)
+    if path.stat().st_size > 128 * 1024 * 1024:
+        raise ValueError("Gerber文件超过128MiB读取预算")
     with path.open(encoding="ascii", errors="replace") as stream:
         header = stream.read(20000)
     if not re.search(r"%(?:FS|ADD|AM)", header, re.IGNORECASE):
@@ -185,6 +194,10 @@ def read_film(path):
                 pending = UnionAccumulator()
 
         for index, original in enumerate(gerber.objects):
+            from src.infrastructure.cancellation import checkpoint
+            checkpoint()
+            if index >= 500_000:
+                raise ValueError("Gerber对象数超过50万预算，未完成解析")
             obj = original.converted(MM) if isinstance(original, (Line, Arc)) else original
             pieces = GeometryCollection()
             # Aperture macro clear primitives subtract only within this aperture.
@@ -225,7 +238,7 @@ def read_film(path):
     if any("unknown" in str(n.message).lower() or "unsupported" in str(n.message).lower() for n in notices):
         raise ValueError("Gerber 有未识别命令，不能完整还原图形")
     function = re.search(r"%TF\.FileFunction,Copper,L(\d+),", header, re.IGNORECASE)
-    copper_index = int(function[1]) if function else layer_number(role.removeprefix("copper_"))
+    copper_index = (int(function[1]) if function else layer_number(role.removeprefix("copper_"))) if role.startswith("copper_") else None
     return dict(path=str(path.resolve()), role=role, geometry=film, objects=objects,
                 copper_index=copper_index,
                 warnings=[str(n.message) for n in notices], brd_alignment=bool(aligned))
@@ -241,6 +254,13 @@ def _points(geometry):
 
 def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=35.0,
                     stackup=None, layer_count=None, geometry_options=None):
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__, "_analyze_gerbers", (folder, factory, board_type, level, copper_um,
+        stackup, layer_count, geometry_options), timeout=180)
+
+
+def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=35.0,
+                     stackup=None, layer_count=None, geometry_options=None):
     """制造图形扫描；几何覆盖独立于参数能力比对，不因无缺陷自动放行。
 
     可选目录文件 dfm_geometry.json：drills 元数据、铜平衡规则及扫描预算。
@@ -277,11 +297,22 @@ def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standa
         try:
             with path.open(encoding="ascii", errors="replace") as stream:
                 header = stream.read(20000)
-            if identify_layer(path, header) == "unknown":
+            role_map = options.get("layer_roles", {})
+            if not isinstance(role_map, dict):
+                raise ValueError("layer_roles必须为文件相对路径到明确角色的映射")
+            mapped = role_map.get(path.relative_to(folder).as_posix())
+            if mapped is not None and mapped not in ("coverlay_top", "coverlay_bottom"):
+                raise ValueError("layer_roles当前仅允许明确Coverlay顶/底角色，不允许改写铜层")
+            identified = identify_layer(path, header)
+            if mapped and identified not in ("unknown", mapped):
+                raise ValueError("文件图层角色与Coverlay映射冲突，拒绝覆盖")
+            if identified == "unknown" and not mapped:
                 coverage.append(dict(rule="layer_identification", layer=path.name, status="missing",
                                      note="图层未识别，未参与判定", required_data="明确 X2 FileFunction 或可识别图层文件名"))
                 continue
             film = read_film(path)
+            if mapped:
+                film = dict(film, role=mapped, copper_index=None)
             if film["role"] != "unknown":
                 films.append(film)
         except Exception as exc:
@@ -511,7 +542,7 @@ def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standa
                     for row in coverage if row["status"] in ("missing", "incomplete", "partial")]
     if capability_fingerprint(factory) != rule_sha256:
         raise ValueError("PCB 能力 YAML 在 Gerber 分析期间发生变化，请重新分析")
-    inspection_evidence = []
+    inspection_evidence = list(extra.get("inspection_evidence", []))
     for side in ("top", "bottom"):
         silk_present = "silkscreen_" + side in by_role and "silkscreen_" + side not in ambiguous
         for key, available in (("silkscreen_width", silk_present and bool(_to_mm(silk_cap.get("min_line_width")))),
@@ -519,6 +550,7 @@ def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standa
                                ("silkscreen_to_outline", silk_present and edge_is_authoritative and bool(_to_mm(silk_cap.get("min_to_outline"))))):
             inspection_evidence.append(dict(check_key=key, scope=side, inspected=available, complete=False, source="Gerber"))
     return dict(checks=results, films=films, errors=errors, tolerance_mm=TOLERANCE,
+                manufacturing_measurements=extra.get("manufacturing_measurements", []),
                 hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                 inspection_evidence=inspection_evidence,
                 rule_sha256=rule_sha256,
@@ -540,6 +572,15 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     from src.dfm_rules import make_issue
     result = deepcopy(pcb)
     label = bundle.get("source_label", "Gerber")
+    # A source owns its own coordinate frame; attachment/merging cannot certify
+    # alignment to another independently supplied set of manufacturing files.
+    import hashlib
+    kind = "odb" if label == "ODB++" else "gerber" if label == "Gerber" else "nc"
+    root = str(bundle.get("folder", ""))
+    source_id = "source-" + hashlib.sha256((kind + "\0" + str(Path(root).resolve()).casefold()).encode()).hexdigest()[:24]
+    result.setdefault("geometry_sources", {})[source_id] = dict(source_id=source_id, coordinate_frame_id=source_id, path=root, kind=kind)
+    if kind in ("gerber", "odb"):
+        result.setdefault("primary_" + kind + "_source_id", source_id)
     if label == "Gerber" and result.get("rule_sha256") and bundle.get("rule_sha256") and bundle["rule_sha256"] != result["rule_sha256"]:
         raise ValueError("参数分析和 Gerber 分析使用的 PCB 能力 YAML 版本不一致，请重新分析")
     if label == "Gerber" and result.get("rule_sha256") and not bundle.get("rule_sha256"):
@@ -547,6 +588,7 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     unit = normalize_unit(design_unit)
     groups = {}
     for check in bundle["checks"]:
+        check.update(source_id=source_id, coordinate_frame_id=source_id)
         from src.domain.finding_identity import tag_finding
         tag_finding(check)
         row = _point(dict(check, brd_unit=unit or "未知"), check, unit)
@@ -566,11 +608,15 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
             design=first["measured"], capability=first["capability"], unit=first.get("unit", "mm"), status="fail",
             message=message, source=label, source_detail=first["source"], layer=first["layer"], note=first["note"]))
         result["items"][-1]["status"] = "fail" if failed else "warn_limit"
+        if first.get("check_key"):
+            result["items"][-1]["check_key"] = first["check_key"]
+        result["items"][-1].update(source_id=source_id, coordinate_frame_id=source_id)
         result.setdefault("issues", []).append(make_issue(f"{'ODB' if label == 'ODB++' else 'NC' if label == 'NC Drill' else 'GBR'}-{i:02d}", label, first["item"], "高" if failed else "中",
             message, measured=first["measured"], required=first["capability"], unit=first.get("unit", "mm"),
             count=len(checks), x=first["x_mm"], y=first["y_mm"], layer=first["layer"], note=first["note"]))
         result["issues"][-1].update(rule_id=first["rule_id"], limit_id=first["limit_id"],
-            field=first["field"], comparison=first.get("comparison", ""),
+            field=first["field"], check_key=first.get("check_key", first["field"]), comparison=first.get("comparison", ""),
+            source_id=source_id, coordinate_frame_id=source_id,
             member_ids=[check["finding_id"] for check in checks], source_detail=first["source"])
     result["error_count"] = sum(c["status"] == "fail" for c in result["items"])
     result["warning_count"] = sum(c["status"] == "warn_limit" for c in result["items"])
@@ -588,6 +634,25 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     result["gerber_mask_bridge_checks"] = bundle["mask_bridge_checks"]
     result["gerber_copper_layer_checks"] = bundle["copper_layer_checks"]
     result["inspection_evidence"] = list(bundle.get("inspection_evidence", []))
+    result.setdefault("manufacturing_measurements", []).extend(deepcopy(bundle.get("manufacturing_measurements", [])))
+    for measurement in bundle.get("manufacturing_measurements", []):
+        if measurement.get("x_mm") is not None or measurement.get("status") not in ("fail", "warn_limit"):
+            continue  # geometric findings already came through bundle.checks
+        key = measurement["check_key"]
+        result["items"].append(dict(category="文件制造实测", item=measurement["item"], field="measured_"+key,
+            check_key=key, design=measurement["measured"], capability=measurement["capability"],
+            status=measurement["status"], unit=measurement["unit"], source="制造实测文件",
+            source_detail=measurement["source"], capability_path=measurement["capability_path"],
+            message=f"{measurement['item']}：实测 {measurement['measured']} / 要求 {measurement['capability']} {measurement['unit']}",
+            note=measurement["note"]+"；样本范围："+measurement.get("layer", "")+"；未提供板坐标，不生成跳转"))
+        issue = make_issue(f"PROC-{len(result.get('issues', []))+1}", "文件制造实测", measurement["item"],
+            "高" if measurement["status"] == "fail" else "中", result["items"][-1]["message"],
+            measured=measurement["measured"], required=measurement["capability"], unit=measurement["unit"],
+            note=result["items"][-1]["note"])
+        issue.update(check_key=key, source_detail=measurement["source"], status=measurement["status"])
+        result.setdefault("issues", []).append(issue)
+    result["error_count"] = sum(c.get("status") == "fail" for c in result["items"])
+    result["warning_count"] = sum(c.get("status") == "warn_limit" for c in result["items"])
     result["geometry_coverage"] = bundle.get("geometry_coverage", [])
     result["geometry_requirements"] = bundle.get("geometry_requirements", [])
     result["geometry_data_source"] = bundle.get("geometry_data_source", "")
@@ -600,7 +665,8 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     result["copper_balance"] = bundle.get("copper_balance", [])
     result["geometry_scan_stats"] = bundle.get("scan_stats", [])
     result["geometry_elapsed_seconds"] = bundle.get("elapsed_seconds")
-    result.setdefault("hole_measurements", []).extend(deepcopy(bundle.get("hole_measurements", [])))
+    result.setdefault("hole_measurements", []).extend(dict(row, source_id=source_id, coordinate_frame_id=source_id)
+                                                     for row in deepcopy(bundle.get("hole_measurements", [])))
     result["hole_process_rules"] = deepcopy(bundle.get("hole_process_rules", {}))
     for copper in bundle["copper_layer_checks"]:
         result["items"].append(dict(category="Gerber 逐铜层覆盖", item=f"{copper['layer']} 线宽/线距扫描",

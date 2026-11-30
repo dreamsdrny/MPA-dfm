@@ -33,6 +33,8 @@ def pcb_entries(pcb, grouped=None):
             x_mm=point.get("x_mm", issue.get("x")), y_mm=point.get("y_mm", issue.get("y")),
             refdes=point.get("refdes", issue.get("from", "")), other_refdes=point.get("other_refdes", ""),
             source=point.get("source") or issue.get("source", ""), layer=point.get("layer") or issue.get("layer", ""),
+            source_id=point.get("source_id") or issue.get("source_id"),
+            coordinate_frame_id=point.get("coordinate_frame_id") or issue.get("coordinate_frame_id"),
             coordinate_system="gerber" if point.get("brd_alignment") is False or issue.get("category") in ("Gerber", "NC Drill") else "brd",
             caption="代表位置 1 / " + str(len(matches) or issue.get("count", 1)),
             coordinate_count=len(matches),
@@ -110,6 +112,13 @@ class IssuePictureContext:
             if source and Path(source).suffix.lower() in (".art", ".gbr", ".gts", ".gbs", ".gtl", ".gbl", ".gto", ".gbo"):
                 paths.append(Path(source))
         folder = self.smt.get("picture_gerber_dir") if entry["scope"] == "SMT" else self.pcb.get("gerber_folder")
+        if entry["scope"] == "PCB" and self.pcb.get("geometry_sources"):
+            selected = self.pcb["geometry_sources"].get(entry.get("source_id"))
+            if not selected or entry.get("coordinate_frame_id") != selected.get("coordinate_frame_id"):
+                return []
+            if selected["kind"] != "gerber":
+                return []  # Never draw another source's copper underneath an ODB/NC marker.
+            folder = selected["path"]
         if folder and Path(folder).is_dir():
             if entry["scope"] == "SMT" and self.smt.get("picture_gerber_alignment") is not True:
                 return []

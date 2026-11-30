@@ -598,23 +598,34 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     _sanitize_workbook(wb)
     if analysis.get("inspection_states"):
         state_sheet = wb.create_sheet("统一检查状态")
-        state_sheet.append(["检查键", "检查项", "数据/检查阶段", "判定", "范围", "来源", "全板完整"])
+        state_sheet.append(["检查键", "检查项", "数据/检查阶段", "判定", "范围", "来源", "全板完整", "未检查原因 / 所需资料", "已取得量测"])
         for row in analysis["inspection_states"]:
             state_sheet.append([row["check_key"], row["label"], row["phase_label"], row["verdict_label"],
                                 " / ".join(s.get("scope", "") for s in row.get("scopes", [])),
-                                "；".join(row.get("sources", [])), "否"])
+                                 "；".join(row.get("sources", [])), "否", row.get("required_data", ""), str(row.get("measured_values", []))])
+    if analysis.get("manufacturing_measurements"):
+        measurements = wb.create_sheet("制造检查实测")
+        measurements.append(["检查键", "项目", "层/范围", "量测值", "要求", "单位", "状态", "来源", "规则路径", "说明"])
+        for row in analysis["manufacturing_measurements"]:
+            measurements.append([str(row.get(k, "")) if isinstance(row.get(k), (dict, list)) else row.get(k, "")
+                for k in ("check_key", "item", "layer", "measured", "capability", "unit", "status", "source", "capability_path", "note")])
+        _sanitize_workbook(wb)
     if analysis.get("bom_analysis"):
-        sheet = wb.create_sheet("BOM与CAD核对")
-        sheet.append(["位号", "料号", "封装", "面别", "DNP", "核对状态", "问题", "BOM来源", "SHA256"])
+        sheet = wb.create_sheet("BOM与BRD器件核对")
+        sheet.append(["位号", "料号", "封装", "BOM面别", "DNP", "核对状态", "问题", "BOM来源", "BOM SHA256", "BRD面别", "逐字段核对",
+                      "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明"])
         bom = analysis["bom_analysis"]
         for row in bom["rows"]:
             sheet.append([row.get(k, "") for k in ("refdes", "part_number", "footprint", "side", "dnp", "status")]
-                         + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"]])
+                         + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"], row.get("brd_side", row.get("cad_side", "")), str(row.get("field_states", {})),
+                            bom.get("input_brd", ""), bom.get("input_brd_sha256", ""), "是" if bom.get("inventory_complete") else "否",
+                            bom.get("inventory_reason") or bom.get("inventory_source", "")])
         detail = wb.create_sheet("BOM核对问题")
         detail.append(["状态", "位号", "检查", "原因", "来源"])
         for row in analysis.get("bom_findings", []):
             detail.append([row.get(k, "") for k in ("status", "refdes", "rule", "reason", "source")])
         _sanitize_workbook(wb)
+    _sanitize_workbook(wb)
     return wb
 
 
@@ -796,7 +807,7 @@ def generate_dfm_text(analysis: dict, output_path: str,
                 f"实测={row.get('measured')} 要求={row.get('capability')} mm；"
                 f"{row.get('note','')}；来源={row.get('source','')}；规则={row.get('rule_source','')}")
     if analysis.get("bom_analysis"):
-        lines.append("BOM/CAD身份与属性核对（不代表完整装配几何）:")
+        lines.append("BOM/当前BRD器件身份与属性核对（不采用ODB++代替）:")
         for row in analysis.get("bom_findings", []):
             lines.append(f"[{row.get('status')}] {row.get('refdes', '')} {row.get('rule')}：{row.get('reason')}；来源={row.get('source')}")
     content = "\n".join(lines)

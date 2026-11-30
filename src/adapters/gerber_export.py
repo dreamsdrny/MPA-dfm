@@ -1,7 +1,6 @@
 """原生 Cadence 设计文件批量导出。源 BRD 文件始终保持不变。"""
 import json
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -44,14 +43,12 @@ def export_brd_gerbers(brd_path, out_dir, editor_path="", timeout=180):
         shutil.copy2(board, copy)
         if file_sha256(copy) != before:
             raise ValueError("BRD 复制期间内容变化，Gerber 导出已停止")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        process = subprocess.run([artwork, str(copy)], cwd=stage, capture_output=True,
-                                 timeout=timeout, creationflags=flags)
-        log = (process.stdout + process.stderr).decode("utf-8", "replace")
+        from src.infrastructure.processes import run_owned
+        code, log = run_owned([artwork, str(copy)], stage, timeout)
         if file_sha256(board) != before or file_sha256(copy) != before:
             raise ValueError("导出期间源 BRD 或副本变化，拒绝使用 Gerber 产物")
         files = gerber_files(stage)
-        if not files or (process.returncode and "ARTWORK had warnings" not in log):
+        if not files or (code and "ARTWORK had warnings" not in log):
             (target / "artwork_export.log").write_text(log, encoding="utf-8")
             raise ValueError("BRD Gerber 导出失败：请检查板内 Artwork films/RS-274X 设置与 Cadence 许可。\n" + log[-1600:])
         # A private directory per run avoids mixing stale and newly exported layers.
@@ -66,4 +63,4 @@ def export_brd_gerbers(brd_path, out_dir, editor_path="", timeout=180):
         (run_dir / "source.json").write_text(json.dumps(dict(brd=str(board), brd_sha256=before, size=board.stat().st_size,
             modified_ns=board.stat().st_mtime_ns, exporter=artwork, files=outputs), ensure_ascii=False, indent=2), encoding="utf-8")
     return dict(directory=str(run_dir), files=outputs, source_brd=str(board), exporter=artwork,
-                warnings=bool(process.returncode), log=log)
+                warnings=bool(code), log=log)

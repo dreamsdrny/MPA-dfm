@@ -9,9 +9,29 @@ CSV 保持严格口径(数量不符/位号重复直接报错); Excel 按真实�
 把数量不符、空位号、重复位号、未展开的位号范围收进 ``warnings`` 供核对报告使用。
 """
 import csv
-import io
 import os
 import re
+
+MAX_BOM_BYTES = 32 * 1024 * 1024
+MAX_BOM_ROWS = 100_000
+MAX_BOM_COLUMNS = 128
+MAX_BOM_CELLS = 2_000_000
+MAX_CELL_CHARS = 32_000
+MAX_SHEETS = 16
+MAX_XLSX_EXPANDED = 128 * 1024 * 1024
+
+
+def _bounded_row(cells, budget):
+    from src.infrastructure.cancellation import checkpoint
+    checkpoint()
+    if len(cells) > MAX_BOM_COLUMNS:
+        raise ValueError("BOM列数超过预算")
+    budget[0] += len(cells)
+    if budget[0] > MAX_BOM_CELLS:
+        raise ValueError("BOM单元格总数超过预算")
+    if any(isinstance(v, str) and len(v) > MAX_CELL_CHARS for v in cells):
+        raise ValueError("BOM单元格文字超过预算")
+    return list(cells)
 
 FIELDS = ("refdes", "part_number", "value", "footprint", "description", "manufacturer",
           "manufacturer_part_number", "side", "dnp", "category", "height_mm", "body_length_mm", "body_width_mm",
@@ -233,6 +253,10 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
                 raise ValueError("BOM " + message + " (" + ref_cell + ")")
             warnings.append(message + ", 按位号列展开")
         for ref in refs:
+            from src.infrastructure.cancellation import checkpoint
+            checkpoint()
+            if len(rows) >= MAX_BOM_ROWS:
+                raise ValueError("BOM展开位号数量超过预算")
             row = {key: (ref if key == "refdes" else values.get(key, "")) for key in FIELDS}
             row["side"] = _normalize_side(row["side"])
             row["dnp"] = _normalize_dnp(row["dnp"])
@@ -270,18 +294,35 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
 
 def _xlsx_matrix(path):
     """读 Excel 的所有工作表, 返回 [(工作表名, 矩阵)]。"""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > 4096 or sum(r.file_size for r in entries) > MAX_XLSX_EXPANDED or any(r.file_size > MAX_XLSX_EXPANDED // 2 for r in entries):
+                raise ValueError("BOM Excel解压内容超过预算")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("无法打开 Excel：BOM文件不是有效工作簿") from exc
     try:
         import openpyxl
     except ImportError as exc:  # pragma: no cover - 打包版已内置 openpyxl
         raise ValueError("读取 .xlsx 需要 openpyxl 库: " + str(exc)) from exc
     try:
-        workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        workbook = openpyxl.load_workbook(path, data_only=True, read_only=True, keep_links=False)
     except Exception as exc:  # 坏文件/加密/非 zip 都归为可读的错误信息
         raise ValueError(f"无法打开 Excel ({os.path.basename(os.fspath(path))}): {exc}") from exc
     sheets = []
+    budget = [0]
     try:
+        if len(workbook.worksheets) > MAX_SHEETS:
+            raise ValueError("BOM工作表数量超过预算")
         for sheet in workbook.worksheets:
-            matrix = [[cell for cell in row] for row in sheet.iter_rows(values_only=True)]
+            if (sheet.max_row or 0) > MAX_BOM_ROWS or (sheet.max_column or 0) > MAX_BOM_COLUMNS:
+                raise ValueError("BOM Excel行列维度超过预算")
+            matrix = []
+            for row in sheet.iter_rows(values_only=True):
+                if len(matrix) >= MAX_BOM_ROWS:
+                    raise ValueError("BOM行数超过预算")
+                matrix.append(_bounded_row(row, budget))
             sheets.append((sheet.title, matrix))
     finally:
         workbook.close()
@@ -290,15 +331,24 @@ def _xlsx_matrix(path):
 
 def _csv_matrix(path):
     with open(path, encoding="utf-8-sig", newline="") as handle:
-        text = handle.read()
-    sample = text[:4096]
-    delimiter = "\t" if sample.count("\t") > sample.count(",") else (
-        "," if sample.count(",") >= sample.count(";") else ";")
-    return [[cell for cell in row]
-            for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+        sample = handle.read(4096)
+        handle.seek(0)
+        delimiter = "\t" if sample.count("\t") > sample.count(",") else (
+            "," if sample.count(",") >= sample.count(";") else ";")
+        rows, budget = [], [0]
+        for row in csv.reader(handle, delimiter=delimiter):
+            if len(rows) >= MAX_BOM_ROWS:
+                raise ValueError("BOM行数超过预算")
+            rows.append(_bounded_row(row, budget))
+        return rows
 
 
 def read_bom(path, strict=None):
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__, "_read_bom", (path, strict))
+
+
+def _read_bom(path, strict=None):
     """读 BOM, 返回行、表头识别结果与数据质量提示。
 
     返回 ``{"contract", "format", "sheet", "header_row", "rows", "warnings",
@@ -308,6 +358,8 @@ def read_bom(path, strict=None):
     BOM 常带分隔行、汇总行和少量笔误, 这些正是核对要报告的内容。
     """
     target = os.fspath(path)
+    if os.path.getsize(target) > MAX_BOM_BYTES:
+        raise ValueError("BOM文件超过32MiB预算")
     suffix = os.path.splitext(target)[1].lower()
     warnings, stats = [], {"skipped_empty": 0, "skipped_no_refdes": 0,
                            "refdes_count": 0, "header_row": None}

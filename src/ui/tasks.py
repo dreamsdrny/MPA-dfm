@@ -7,6 +7,7 @@ import queue
 import gc
 
 from src.infrastructure.tasks import get_executor
+from src.infrastructure.cancellation import CancellationToken, task_scope
 
 _gc_users = 0
 _gc_was_enabled = False
@@ -22,6 +23,7 @@ class TaskRunner:
         self.widget = widget
         self.on_busy = on_busy
         self.pending = {}
+        self.tokens = {}
         self.queue = queue.Queue()
         self.releases = queue.Queue()
         self.alive = True
@@ -35,10 +37,17 @@ class TaskRunner:
         # not by automatic GC during an allocation-heavy geometry worker.
         gc.collect()
         self.pending[key] = (done, failed, finished)
+        context = getattr(self.widget._root(), "_startup_context", None)
+        token = CancellationToken(context.deployment["license"]["expires"] if context else None)
+        self.tokens[key] = token
         self._notify()
 
-        if not get_executor().submit(key, work, self.queue, self.releases):
+        def guarded():
+            with task_scope(token):
+                return work()
+        if not get_executor().submit(key, guarded, self.queue, self.releases):
             self.pending.pop(key, None)
+            self.tokens.pop(key, None)
             self._notify()
             failed("后台任务队列已满，请等待当前任务完成后重试")
             if finished:
@@ -63,10 +72,17 @@ class TaskRunner:
             except queue.Empty:
                 break
             callbacks = self.pending.pop(key, None)
+            token = self.tokens.pop(key, None)
             if not callbacks:
                 continue
             done, failed, finished = callbacks
             try:
+                if token:
+                    from src.infrastructure.cancellation import TaskCancelled
+                    try:
+                        token.check()
+                    except TaskCancelled as exc:
+                        ok, value = False, str(exc)
                 (done if ok else failed)(value)
             except Exception:
                 import sys
@@ -88,11 +104,17 @@ class TaskRunner:
         if event.widget is self.widget:
             self.close()
 
+    def cancel_all(self):
+        for token in self.tokens.values():
+            token.cancel()
+
     def close(self):
         global _gc_users
         if not self.alive:
             return
         self.alive = False
+        self.cancel_all()
+        self.tokens.clear()
         if self.poll_id is not None:
             try:
                 self.widget.after_cancel(self.poll_id)

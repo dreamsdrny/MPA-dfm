@@ -47,6 +47,12 @@ def attach_objects(result, objects, design_unit="mm"):
     from src.odb_dfm import attach_odb_result
     previous = deepcopy(result)
     result = attach_odb_result(result, objects, design_unit)
+    from src.application.source_identity import register_geometry
+    old_id = next((row.get("source_id") for row in result.get("problem_locations", [])[len(previous.get("problem_locations", [])):]
+                   if row.get("source_id")), None)
+    identity = register_geometry(result, objects["input"]["path"], "odb", [])
+    result["primary_odb_source_id"] = old_id or identity
+    result["geometry_sources"][identity]["step"] = objects.get("selected_step")
     result["odb_preview"] = objects.get("preview", "")
     if previous.get("geometry_executed"):
         for key in ("geometry_coverage", "geometry_requirements", "gerber_errors", "gerber_layers",
@@ -71,7 +77,8 @@ def finalize_bundle(result):
     issues = result.get("issues", [])
     result["issue_summary"] = {"高": sum(r.get("severity") == "高" for r in issues),
                                "中": sum(r.get("severity") == "中" for r in issues), "总计": len(issues)}
-    return result
+    from src.application.common import attach_summary
+    return attach_summary("pcb", result, result.get("input_fingerprints", []))
 
 
 def attach_bom(result, path, design=None, odb_path="", odb_step=None):
@@ -79,27 +86,11 @@ def attach_bom(result, path, design=None, odb_path="", odb_step=None):
         return result
     from src.application.smt_bom import inspect_bom, compare_bom
     design = deepcopy(design or {})
-    data = None
-    component_sources = []
-    if odb_path:
-        from src.design_inputs.odb import parse_odb
-        component_sources = capture_sources([odb_path])
-        layout = parse_odb(odb_path, step=odb_step)
-        if layout["status"] == "needs_step":
-            raise ValueError("BOM/ODB++ 核对必须明确 step")
-        data = dict(components=[dict(row, footprint=row.get("package", ""))
-                                for row in layout.get("component_records", [])])
-        verify_sources(component_sources)
+    if result.get("native_extraction") and result.get("input_brd"):
+        design.update(_native_payload=result["native_extraction"], _input_brd=result["input_brd"],
+                      _brd_sha256=result.get("input_brd_sha256"))
     bom = inspect_bom(path)
-    native = design.get("_native_payload") or {}
-    brd_inventory = bool(native.get("components") or design.get("_components"))
-    analysis = compare_bom(bom, design, None if brd_inventory else data)
-    if data and brd_inventory:
-        # BRD stays authoritative; independently report BOM/ODB disagreement,
-        # never overwrite the BRD identity with ODB's component inventory.
-        odb_analysis = compare_bom(bom, {}, data)
-        result["bom_odb_analysis"] = odb_analysis
-        analysis["findings"] += [dict(row, rule="ODB++ / " + row["rule"]) for row in odb_analysis["findings"]]
+    analysis = compare_bom(bom, design)
     result["bom_analysis"] = analysis
     result["bom_findings"] = analysis["findings"]
     for row in analysis["findings"]:
@@ -112,11 +103,12 @@ def attach_bom(result, path, design=None, odb_path="", odb_step=None):
             note="位号：" + row.get("refdes", "") + "；来源：" + row["source"])
         issue.update(status=row["status"], refdes=row.get("refdes", ""), source_detail=row["source"])
         result.setdefault("issues", []).append(issue)
-    result.setdefault("geometry_coverage", []).append(dict(rule="bom_cad_identity", status="partial",
-        checked=analysis["matched"], note=f"BOM {analysis['total']} 位号 / CAD {analysis['cad_total']}；仅身份/属性核对，不证明器件间距或全板完整",
-        required_data="同版CAD位号、DNP/面别及已确认本体/坐标"))
+    result.setdefault("geometry_coverage", []).append(dict(rule="bom_brd_identity", status="partial" if analysis["brd_total"] else "missing",
+        checked=analysis["matched"], note=f"BOM {analysis['total']} 位号 / BRD {analysis['brd_total']} 器件；仅核对当前.brd，不以ODB++替代",
+        required_data="当前BRD成功提取的器件位号/封装/料号/面别；未知属性待复核"))
     result.setdefault("release_blockers", []).append("BOM核对不证明完整装配几何或制造放行")
-    result.setdefault("input_fingerprints", []).extend(bom["input_fingerprints"] + component_sources)
+    result.setdefault("input_fingerprints", []).extend(bom["input_fingerprints"])
+    result["input_fingerprints"].extend(analysis["brd_input_fingerprints"])
     verify_sources(bom["input_fingerprints"])
     return finalize_bundle(result)
 

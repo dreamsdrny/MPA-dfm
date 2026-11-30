@@ -166,10 +166,11 @@ def analyze_smt_workflow(doc, key, facts, design=None, evidence_path="", gerber_
         bom_design = dict(design)
         if not bom_design.get("_native_payload") and pcb_result and pcb_result.get("native_extraction"):
             bom_design["_native_payload"] = pcb_result["native_extraction"]
-        result["bom_analysis"] = compare_bom(bom, bom_design, data)
+        result["bom_analysis"] = compare_bom(bom, bom_design)
         result["bom_findings"] = result["bom_analysis"]["findings"]
         verify_sources(bom["input_fingerprints"])
         result.setdefault("linked_source_fingerprints", []).extend(bom["input_fingerprints"])
+        result["linked_source_fingerprints"].extend(result["bom_analysis"]["brd_input_fingerprints"])
         summarize_smt(result)
     if data:
         # A plain serializable snapshot makes report pictures reproducible even

@@ -59,19 +59,8 @@ def discover_odb_exporter(configured="", editor_path=""):
 
 def _run(command, directory, timeout, environment=None):
     """No shell strings; kill only this export's process tree on timeout."""
-    with subprocess.Popen(command, cwd=directory, env=environment, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
-            else:
-                process.kill()
-            stdout, stderr = process.communicate()
-            Path(directory, "export_process.log").write_bytes(stdout + stderr)
-            raise TimeoutError(f"原生导出超过 {timeout}s，已停止本次进程；未完成")
-    return process.returncode, (stdout + stderr).decode("utf-8", "replace")
+    from src.infrastructure.processes import run_owned
+    return run_owned(command, directory, timeout, environment)
 
 
 def _odb_candidates(directory):
@@ -111,6 +100,8 @@ def export_brd_manufacturing(brd_path, out_dir, editor_path="", odb_exporter="",
     with tempfile.TemporaryDirectory(prefix="evan-manufacturing-", dir=stage_parent) as temp:
         stage = Path(temp)
         for kind in ("gerber", "drill", "route", "odb"):
+            from src.infrastructure.cancellation import checkpoint
+            checkpoint()
             if progress:
                 progress(kind)
             work = stage/kind
@@ -209,6 +200,8 @@ def export_brd_manufacturing(brd_path, out_dir, editor_path="", odb_exporter="",
                     if parameter_file.is_file() and not any(a["path"] == str(parameter_file) for a in manifest["artifacts"]):
                         manifest["artifacts"].append(dict(path=str(parameter_file), sha256=file_sha256(parameter_file)))
     manifest["source_unchanged"] = file_sha256(board) == digest
+    from src.infrastructure.cancellation import checkpoint
+    checkpoint()
     path = run_dir/"manufacturing_manifest.json"
     manifest["manifest_path"] = str(path)
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

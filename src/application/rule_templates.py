@@ -1,5 +1,6 @@
 """Bundled blank rule/BOM templates, saved on request and never auto-applied."""
 import os
+import tempfile
 from pathlib import Path
 
 from src.infrastructure.paths import resource_dir
@@ -28,10 +29,13 @@ def save_template(key, target):
     source = template_path(key)
     target = Path(target).expanduser().resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp")
+    temporary = None
     try:
-        temporary.write_bytes(source.read_bytes())
+        with tempfile.NamedTemporaryFile(prefix=".mpa-template-", dir=target.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(source.read_bytes())
         os.replace(temporary, target)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return target

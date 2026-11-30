@@ -172,6 +172,7 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
                 pieces = polygons(film["geometry"])
                 copper_by_index[index] = (film, pieces, STRtree(pieces))
     unknown, processed = 0, 0
+    annular_by_scope = {}
     for drill, hole in hole_records:
         if hole["plated"] is False:
             continue
@@ -194,12 +195,22 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
             measured, point = annular_ring(hole["geometry"], film["geometry"], required,
                                            tree=tree, pieces=pieces)
             processed += 1
+            identity = (hole["process"], index, film["path"])
+            if identity not in annular_by_scope:
+                annular_by_scope[identity] = dict(check_key="min_annular_ring" if hole["process"] == "mechanical" else "min_annular_ring_laser",
+                    label="机械孔单边孔环" if hole["process"] == "mechanical" else "激光孔单边孔环", scope=f"L{index}",
+                    inspected=True, complete=False, source=film["path"], available=True, measured=measured, measured_endpoints=0,
+                    required_data="明确镀孔跨度端点铜盘+工具孔轮廓；不包含制造公差与未确认内层功能盘")
+            record = annular_by_scope[identity]
+            record["measured_endpoints"] += 1
+            record["measured"] = min(record["measured"], measured)
             if measured < required + .004:
                 fail = measured < required - .004
                 emit(film, point, "Gerber/Excellon 实际单边孔环", "gerber_annular_ring", measured,
                      required, "fail" if fail else "warn_limit",
                      f"孔壁到最终铜边界；孔索引 {hole['index']}；钻孔跨度端点 L{index}；"
-                     "采用工具孔径（非成品孔推算），不计制造位置公差", drill_source=drill["path"])
+                     "采用工具孔径（非成品孔推算），不计制造位置公差", drill_source=drill["path"],
+                     check_key="min_annular_ring" if hole["process"] == "mechanical" else "min_annular_ring_laser")
     if unknown:
         errors.append(f"{unknown} 个孔/端点缺镀孔属性、工艺、跨层、对齐确认或铜层/能力，孔环未检查")
     if any(not hole["alignment_confirmed"] for _, hole in hole_records):
@@ -245,8 +256,16 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
         errors.append("孔工艺与制造发现总量超过预算，报告未完整")
     coverage.extend(process["coverage"])
     errors.extend(process["errors"])
+    from src.domain.manufacturing_inspections import scan_manufacturing_features
+    try:
+        feature = scan_manufacturing_features(available, hole_records, outline, capability, layers, options, limits, emit)
+    except ScanBudgetExceeded as exc:
+        feature = dict(measurements=[], evidence=[])
+        errors.append(str(exc))
+        coverage.append(dict(rule="manufacturing_features", status="incomplete", note=str(exc), required_data="提高预算并重新执行；未完成不放行"))
     if truncated:
         coverage.append(dict(rule="finding_budget", status="incomplete", note="问题报告截断，不能自动放行"))
     return dict(checks=checks, errors=errors, scan_stats=stats, coverage=coverage,
                 copper_density=densities, copper_balance=balance, drill_layers=drill_layers,
-                hole_measurements=process["measurements"], hole_process_rules=process["rules"])
+                hole_measurements=process["measurements"], hole_process_rules=process["rules"],
+                manufacturing_measurements=feature["measurements"], inspection_evidence=list(annular_by_scope.values())+feature["evidence"])

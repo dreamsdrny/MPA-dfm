@@ -106,7 +106,34 @@ CAP_ITEMS = {
     "coverlay/to_pad": ("覆盖膜", "开窗到焊盘", "coverlay_to_pad", "ge", "开窗到焊盘 (mm)"),
     "coverlay/to_trace": ("覆盖膜", "开窗到线路", "coverlay_to_trace", "ge",
                           "开窗到线路 (mm)"),
+    "coverlay/min_drill": ("覆盖膜", "覆盖膜最小钻孔", "coverlay_drill", None, "覆盖膜钻孔实测及工艺属性"),
+    "coverlay/min_window_rect": ("覆盖膜", "覆盖膜矩形开窗", "coverlay_window", None, "明确覆盖膜层及开窗尺寸/工艺文件"),
+    "coverlay/min_window_spacing": ("覆盖膜", "覆盖膜开窗间距", "coverlay_spacing", None, "明确覆盖膜开窗图形/间距"),
+    "coverlay/window_to_pad": ("覆盖膜", "覆盖膜开窗到焊盘", "coverlay_to_pad", None, "覆盖膜层+BRD焊盘对齐及工艺规则"),
+    "coverlay/window_to_trace": ("覆盖膜", "覆盖膜开窗到线路", "coverlay_to_trace", None, "覆盖膜层+BRD线路对齐及工艺规则"),
+    "panel/max_set": ("拼板", "最大SET尺寸", "max_set", None, "已确认SET轮廓尺寸，不从单板推算"),
+    "panel/min_set": ("拼板", "最小SET尺寸", "min_set", None, "已确认SET轮廓尺寸"),
+    "panel/set_to_set_min_gap": ("拼板", "SET间距", "set_to_set_min_gap", None, "已确认SET排布及间距"),
+    "panel/set_min_tooling_rail": ("拼板", "SET定位工艺边", "set_min_tooling_rail", None, "拼板定位边实测"),
+    "panel/set_min_waste_rail": ("拼板", "SET废料边", "set_min_waste_rail", None, "SET废料边实测"),
+    "panel/panel_waste_rail": ("拼板", "工作板废料边", "panel_waste_rail", None, "工作板废料边实测"),
+    "routing/min_board_size": ("锣型", "最小单板尺寸", "min_board_size", None, "封闭单板成型轮廓尺寸"),
+    "routing/min_routing_width": ("锣型", "最小锣槽宽", "min_routing_width", None, "已确认锣槽及宽度/加工资料"),
+    "routing/min_waste_width": ("锣型", "最小废料宽", "min_waste_width", None, "拼板废料几何/实测"),
+    "routing/min_hole_to_edge": ("锣型", "孔壁到成型边", "min_hole_to_edge", None, "已对齐实际孔轮廓+封闭成型线"),
+    "routing/outline_tolerance": ("锣型", "外形尺寸偏差", "outline_tolerance", None, "生产实测外形与设计值偏差"),
 }
+
+# Physical process rules and panel measurements are compared only through the
+# explicitly sourced measurement contract, never by comparing incompatible
+# units to a scalar/mm fallback.
+from src.domain.manufacturing_inspection_catalog import EXTRA_CAP_ITEMS
+CAP_ITEMS.update(EXTRA_CAP_ITEMS)
+CAP_ITEMS["panel/max_working_panel"] = ("拼板", "最大工作板尺寸", "max_working_panel", None, "明确工作板尺寸，不能用单板外形冒充")
+CAP_ITEMS["panel/min_pcs"] = ("拼板", "最小拼板数量", "panel_min_pcs", None, "明确拼板PCS数量与正确count/pcs单位")
+CAP_ITEMS["drill/min_laser_blind"] = ("钻孔", "最小激光盲孔", "min_laser_blind", None, "明确激光工艺和盲孔跨度/实际工具孔径")
+CAP_ITEMS["trace/hole_to_hole_spacing/pth_to_blind"] = ("线路", "通孔到盲孔孔壁间距", "pth_to_blind_spacing", None, "明确网络/孔型/共同层段的孔壁距离")
+CAP_ITEMS["trace/hole_to_hole_spacing/blind_to_blind"] = ("线路", "盲孔到盲孔孔壁间距", "blind_to_blind_spacing", None, "明确网络/孔型/共同层段的孔壁距离")
 
 _UNIT_MM = {"mil": 0.0254, "um": 0.001, "mm": 1.0, "microns": 0.001}
 
@@ -162,6 +189,9 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
             cat, name = top, path.split("/")[-1].replace("_", " ")
             field, direction, need = None, None, "能力库未映射的设计字段"
 
+        # Retain canonical identity when disabling scalar comparisons: geometry
+        # and explicitly sourced measurements still reconcile this exact rule.
+        canonical_field = field
         # 这些复合/含糊规则不能拿单一字段或猜测方向当成完整判定。
         if path in ("panel/max_working_panel", "silkscreen/min_char_size",
                     "test/min_pad_4wire", "plating/blind_via_fill_aspect",
@@ -184,7 +214,7 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                            "verdict": source.get("status") if decided else "review",
                            "need": "" if decided else need,
                            "phase": "checked" if decided else "unavailable", "origin": "engine",
-                           "check_key": check_key(field) if field else name,
+                            "check_key": check_key(canonical_field) if canonical_field else name,
                            "path": path, "source": source.get("source") or "引擎检查"})
             for item in matches:
                 item.setdefault("capability_paths", []).append(path)
@@ -234,7 +264,7 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                 "status": "info",
                 "message": f"能力项 {_raw_text(node)}: 程序没有对应设计字段, 需 {need}",
                 "note": "能力库覆盖清单: 该项未接入自动判定",
-                "field": "", "source": "能力库",
+                "field": canonical_field or "", "source": "能力库",
                 "coverage_state": "未接入",
                 "capability_path": path,
             })
@@ -245,7 +275,7 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                        "state": last["coverage_state"], "design": last.get("design"),
                        "verdict": last.get("status") or "", "need": need,
                        "origin": "coverage", "phase": "checked" if last.get("design") is not None else "unavailable",
-                       "check_key": field or name,
+                        "check_key": canonical_field or name,
                        "path": path, "source": last.get("source", "能力库"),
                        "message": last.get("message", "")})
 

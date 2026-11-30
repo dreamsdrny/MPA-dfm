@@ -367,16 +367,19 @@ class SMTPanel(ttk.Frame):
         if self._evidence_signature is None:
             return
         from src.application.smt_analysis import source_signature
-        try:
-            snapshot = self.last_result.get("evidence_fingerprints", {})
-            current = source_signature(snapshot.get("evidence_path") or self.evidence_path.get(),
-                self.last_result.get("input_brd", ""), snapshot.get("gerber_dir", ""))
-        except (OSError, ValueError):
-            current = None
-        if current != self._evidence_signature:
-            self.invalidate()
-            self.summary.set("SMT 输入文件已变化，请重新确认资料并分析")
-            return
+        if "smt-source-verify" not in self.tasks.pending:
+            snapshot = deepcopy(self.last_result.get("evidence_fingerprints", {}))
+            evidence = snapshot.get("evidence_path") or self.evidence_path.get()
+            board = self.last_result.get("input_brd", "")
+            expected = deepcopy(self._evidence_signature)
+            result = self.last_result
+            def checked(current):
+                if self.last_result is result and current != expected:
+                    self.invalidate()
+                    self.summary.set("SMT 输入文件已变化，请重新确认资料并分析")
+            def failed(_error):
+                checked(None)
+            self.tasks.submit("smt-source-verify", lambda: source_signature(evidence, board, snapshot.get("gerber_dir", "")), checked, failed)
         # Content hashing happens in the background export service, not this
         # Tk callback. A large Gerber set must not freeze the UI.
 

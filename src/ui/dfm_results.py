@@ -145,8 +145,8 @@ class ResultPanel(ttk.Frame):
         ttk.Label(geometry_tab, textvariable=self.geometry_var, style="CardHint.TLabel",
                   wraplength=650).pack(fill=tk.X, pady=(0, 6))
         self.geometry_tree = make_tree(geometry_tab, (
-            ("rule", "规则", 200, 120, "w"), ("layer", "图层", 110, 70, "w"),
-            ("status", "覆盖状态", 100, 70, "w"), ("need", "所需资料 / 能力", 380, 180, "w"),
+            ("rule", "检查项目 / 规则键", 265, 150, "w"), ("layer", "图层", 110, 70, "w"),
+            ("status", "覆盖状态", 150, 120, "w"), ("need", "所需资料 / 能力", 380, 180, "w"),
             ("note", "范围 / 未完成原因", 380, 180, "w")))
         if gerber_mode:
             self.nb.hide(tab3)
@@ -407,9 +407,13 @@ class ResultPanel(ttk.Frame):
                 return state
             return icon[item["status"]]
         if result.get("inspection_states"):
-            geometry_rows = [dict(rule=row["check_key"], layer=" / ".join(scope.get("scope", "") for scope in row.get("scopes", [])),
-                                 status=row["phase_label"] + " / " + row["verdict_label"], required_data="见逐项证据；部分不升级为全板通过",
-                                 note="；".join(row.get("sources", []))) for row in result["inspection_states"]]
+            geometry_rows = [dict(rule=row.get("label", row["check_key"])+" / "+row["check_key"], layer=" / ".join(scope.get("scope", "") for scope in row.get("scopes", [])),
+                                  status=row["phase_label"] + " / " + row["verdict_label"],
+                                  required_data=row.get("required_data") or "见逐项证据；部分不升级为全板通过",
+                                  note=row.get("label", row["check_key"]) + "；" + "；".join(row.get("sources", []))
+                                  + ("；量测：" + str(row["measured_values"][:5])
+                                     + (f"；共{len(row['measured_values'])}条，完整值见报告" if len(row["measured_values"]) > 5 else "")
+                                     if row.get("measured_values") else "")) for row in result["inspection_states"]] + list(geometry_rows)
         for it in result["items"]:
             msg = it["message"]
             if it.get("note"):

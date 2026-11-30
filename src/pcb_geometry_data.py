@@ -59,7 +59,16 @@ def geometry_template(brd_path, drill_directory=""):
                     pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
                                       complete=False, pads=[]),
                     via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
-                                      complete=False, vias=[])))
+                                      complete=False, vias=[]),
+                    layer_roles={}, outline_role=None, manufacturing_measurements=[],
+                    test_pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, pads=[]),
+                    trace_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, traces=[])),
+                _measurement_instructions=[
+                    "manufacturing_measurements每条需capability_path/value/unit/source/scope/confirmed:true，来源应为真实文件/量测报告；不是软件默认值。",
+                    "例如panel/max_set二维mm值、plug_hole/resin_plug_depth百分比、routing/min_routing_width毫米；不得把该示例当客户测量。",
+                    "Coverlay仅接受X2 Coverlay面别，或layer_roles按相对文件名明确映射coverlay_top/coverlay_bottom，不能将普通阻焊改名冒充。",
+                    "pad_geometry/trace_geometry用于Coverlay时需毫米/对齐确认及逐对象coverlay_open_required:true；测试点需明确2wire/4wire方式，不从锡膏圆形猜测。",
+                    "缺数据时仍未获取/待复核；层偏、塞孔深度等需要生产实测，不从BRD/Gerber自动推算。"])
 
 
 def ensure_geometry_folder(brd_path, gerber_dir="", editor_path="", force_export=False):

@@ -134,7 +134,7 @@ def scan_hole_manufacturing(holes, films, layer_count, options=None, outline=Non
     # Inner clearance: never treat a connected functional via pad as an
     # unrelated short. Exclude only copper components with proven same-net
     # attribution covering the final polygon, not a guessed nearby pad.
-    inner = {int(f["copper_index"]): f for f in films if f.get("copper_index")
+    inner = {int(f["copper_index"]): f for f in films if str(f.get("role", "")).startswith("copper_") and f.get("copper_index")
              and layer_count and 1 < f["copper_index"] < layer_count}
     indices = {}
     for index, film in inner.items():
@@ -250,7 +250,7 @@ def scan_hole_manufacturing(holes, films, layer_count, options=None, outline=Non
 
     if outline is not None and not outline.is_empty:
         for film in films:
-            if not film.get("copper_index") or film["geometry"].is_empty:
+            if not str(film.get("role", "")).startswith("copper_") or not film.get("copper_index") or film["geometry"].is_empty:
                 continue
             copper = film["geometry"]
             actual = copper.distance(outline.boundary) if outline.covers(copper) else 0

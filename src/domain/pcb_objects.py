@@ -188,7 +188,8 @@ def scan_object_checks(films, pads, vias, limits, overrides=None, complete=False
                         p, q = nearest_points(via["geometry"], pad["geometry"])
                         minimum(films[role], via, pad, "过孔到异网络焊盘边沿间距", "object_via_pad_spacing",
                                 "via_to_pad_mm", p.distance(q), Point((p.x+q.x)/2, (p.y+q.y)/2))
-            paste = films.get("paste_" + ("top" if role == "copper_top" else "bottom"))
+            side = {"copper_top": "top", "copper_bottom": "bottom"}.get(role)
+            paste = films.get("paste_" + side) if side else None
             if paste and rules.get("paste_bridge"):
                 openings, ptree = indices[paste["role"]]
                 touched = {}
@@ -221,10 +222,13 @@ def scan_object_checks(films, pads, vias, limits, overrides=None, complete=False
                 via_mask_missing += 1
                 hole_missing += 1
                 continue
-            mask = films.get("mask_" + ("top" if role == "copper_top" else "bottom"))
+            side = {"copper_top": "top", "copper_bottom": "bottom"}.get(role)
+            mask = films.get("mask_" + side) if side else None
             required = rules.get("via_to_mask_mm")
             # Tenting is an explicit process policy, not inferred from aperture absence.
-            if required is None or mask is None or via.get("mask_policy") != "tented":
+            if side is None:
+                pass  # Internal copper has no exterior mask; hole/copper checks below still apply.
+            elif required is None or mask is None or via.get("mask_policy") != "tented":
                 via_mask_missing += 1
             else:
                 via_mask_checked += 1

@@ -150,8 +150,8 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
     output = Path(output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="extracta-", dir=output))
-    payload = dict(status="unavailable", directory=str(folder), source_brd_sha256=digest,
-                   components=[], stackup=[], updates={}, warnings=[], source="Cadence extracta.exe")
+    payload = dict(status="unavailable", directory=str(folder), source_brd_sha256=digest, source_brd=str(board),
+                   components=[], components_complete=False, stackup=[], updates={}, warnings=[], source="Cadence extracta.exe")
     if not tool:
         payload["warnings"].append("未找到 extracta.exe，器件坐标/原生铜厚未获取；不会启动 PCB Editor")
     else:
@@ -179,7 +179,7 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                 try:
                     comp = parse_components(folder / "components.out")
                     payload.update(status="partial" if comp["warnings"] else "extracted",
-                                   components=comp["objects"], unit=comp["unit"], component_count=comp["package_count"])
+                                   components=comp["objects"], components_complete=comp["complete"], unit=comp["unit"], component_count=comp["package_count"])
                     payload["warnings"].extend(comp["warnings"])
                     if comp["complete"]:
                         payload["updates"]["comp_count"] = comp["package_count"]
@@ -255,5 +255,7 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                                  "" if row["rotation"] is None else row["rotation"], row["side"]])
         from src.adapters.extracta_objects import write_object_csvs
         write_object_csvs(folder, payload)
+    from src.infrastructure.cancellation import checkpoint
+    checkpoint()
     (folder / "extraction.json").write_text(json.dumps(payload, ensure_ascii=False, separators=(",",":"), allow_nan=False), encoding="utf-8")
     return payload

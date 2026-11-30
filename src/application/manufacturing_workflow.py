@@ -24,6 +24,7 @@ def _stage_coverage(manifest):
 def merge_geometry_metadata(result, first, second):
     """attach_gerber_result handles issues; preserve BOTH sources' coverage/statistics."""
     result["geometry_coverage"] = first.get("geometry_coverage", []) + second.get("geometry_coverage", [])
+    result["inspection_evidence"] = first.get("inspection_evidence", []) + second.get("inspection_evidence", [])
     result["geometry_requirements"] = first.get("geometry_requirements", []) + [dict(r) for r in second.get("geometry_coverage", []) if r["status"] != "measured"]
     result["gerber_errors"] = first.get("errors", []) + second.get("errors", [])
     result["gerber_layers"] = first.get("parsed_layers", []) + [dict(path=r["source"], role="ODB++/"+r["role"], objects=r["objects"]) for r in second.get("parsed_layers", [])]
@@ -163,6 +164,8 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
                                    copper_layers(design, design.get("copper_um", 35)), drill_options,
                                    ScanLimits(**options.get("scan_limits", {})))
         geometry = dict(checks=extra["checks"], errors=extra["errors"], source_label="NC Drill",
+                         inspection_evidence=extra.get("inspection_evidence", []),
+                         manufacturing_measurements=extra.get("manufacturing_measurements", []),
                          hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                         parsed_layers=extra["drill_layers"], folder=nc_inputs["drill_directory"],
                         copper_um=design.get("copper_um", 35), mask_bridge_checks=[], copper_layer_checks=[],
@@ -197,5 +200,7 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
         raise ValueError("制造分析期间板厂能力规则变化，请重新分析")
     finalize_verdict(result, geometry=dict(geometry_complete=False))
     # Persist an audit snapshot (no live GEOS geometries) separately from raw native files.
+    from src.infrastructure.cancellation import checkpoint
+    checkpoint()
     (run_dir/"analysis.json").write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False, default=str), encoding="utf-8")
     return result

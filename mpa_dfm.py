@@ -6,6 +6,8 @@ from evan_dfm import _crash_path, main
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     try:
         sys.exit(main())
     except Exception:

@@ -37,6 +37,25 @@ def main(argv=None) -> int:
         if index + 1 < len(argv):
             license_path = argv[index + 1]
 
+    if "--check-brd-bom" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-brd-bom")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-brd-bom 需要指定验收 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.application.brd_bom_diagnostic import check_brd_bom
+            result = check_brd_bom(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
     if "--check-hole-process" in argv:
         import json
         from pathlib import Path
@@ -53,6 +72,23 @@ def main(argv=None) -> int:
         except Exception as exc:
             result["error"]=str(exc)
         output.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-audit-fixes" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-audit-fixes")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.audit_fix_diagnostic import check_audit_fixes
+            result = check_audit_fixes(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return 0 if result["valid"] else 1
 
     if "--check-brd-auto" in argv:

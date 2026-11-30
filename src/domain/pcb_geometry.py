@@ -70,12 +70,13 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
             if key.startswith("max"):
                 if actual > required + TOLERANCE:
                     emit(drill, point, "Excellon 最大机械工具孔径", "gerber_drill_diameter_max",
-                         actual, required, "fail", note, comparison="max")
+                         actual, required, "fail", note, comparison="max", check_key="max_mech_drill")
                 elif actual > required - TOLERANCE:
                     emit(drill, point, "Excellon 最大机械工具孔径", "gerber_drill_diameter_max",
-                         actual, required, "warn_limit", note, comparison="max")
+                         actual, required, "warn_limit", note, comparison="max", check_key="max_mech_drill")
             else:
-                minimum(drill, point, "Excellon 最小工具孔径", "gerber_drill_diameter_min", actual, required, note)
+                minimum(drill, point, "Excellon 最小工具孔径", "gerber_drill_diameter_min", actual, required, note,
+                        check_key="min_mech_drill" if process == "mechanical" else "min_laser_via")
         if hole["plated"] is not False:
             if hole["plated"] is None:
                 edge_missing += 1
@@ -218,22 +219,26 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
             pad_missing += 1  # 不推测 SMD/NSMD、覆盖盘或不需开窗焊盘。
             continue
         mask = available.get("mask_top" if index == 1 else "mask_bottom")
-        if mask is None or mask_limit is None:
+        effective_mask_limit = mask_limit
+        if effective_mask_limit is None:
+            effective_mask_limit = _to_mm(capability.get("solder_mask", {}).get("min_pad_to_mask_clearance"))
+        if mask is None or effective_mask_limit is None:
             pad_missing += 1
             continue
         pad_checked += 1
+        mask_limit_for_pad = effective_mask_limit
         openings, mask_tree = mask_indices[mask["role"]]
-        margin = max(mask_limit * 2 + TOLERANCE, .05)
+        margin = max(mask_limit_for_pad * 2 + TOLERANCE, .05)
         mask_window = box(x0-margin, y0-margin, x1+margin, y1+margin)
         local_mask = unary_union([openings[int(j)].intersection(mask_window) for j in mask_tree.query(mask_window)])
         # Far-away clipped boundaries give a safe lower bound above the rule limit.
         fully_open = local_mask.covers(shape)
         actual = shape.distance(local_mask.boundary) if fully_open else 0
-        if mask_limit > 0:
+        if mask_limit_for_pad > 0:
             minimum(film, shape.representative_point(), "逐焊盘到阻焊开窗边界", "gerber_pad_mask_clearance",
-                    actual, mask_limit, f"焊盘 {ident}；仅明确要求扩大开窗的焊盘；实际外边界到同面开窗边界", padstack=ident)
+                    actual, mask_limit_for_pad, f"焊盘 {ident}；仅明确要求扩大开窗的焊盘；实际外边界到同面开窗边界", padstack=ident)
         # Zero configured allowance still cannot excuse a physically covered required pad.
-        if mask_limit == 0 and not fully_open:
+        if mask_limit_for_pad == 0 and not fully_open:
             emit(film, shape.representative_point(), "逐焊盘阻焊覆盖候选", "gerber_pad_mask_covered", 0, 0,
                  "warn_limit", f"焊盘 {ident} 未完全开窗，SMD/NSMD 及近似边界需复核", padstack=ident)
     for (index, j), nets in net_contacts.items():

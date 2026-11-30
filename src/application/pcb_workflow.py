@@ -79,9 +79,11 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     external_options = (load_geometry_data(request.geometry_data, request.brd_path) if request.geometry_data else None)
     if request.auto_manufacturing and request.gerber_dir:
         external_request = replace(request, auto_manufacturing=False, auto_gerber=False, odb_path="")
-        external = _analyze_external(external_request, design, options, external_options)
-        for key in ("items", "issues", "problem_locations", "geometry_coverage", "geometry_requirements", "gerber_errors", "hole_measurements"):
+        external = _analyze_external(external_request, design, options, external_options, geometry_only=True)
+        for key in ("items", "issues", "problem_locations", "geometry_coverage", "geometry_requirements", "gerber_errors", "hole_measurements", "gerber_layers", "inspection_evidence", "geometry_scan_stats", "manufacturing_measurements"):
             result.setdefault(key, []).extend(external.get(key, []))
+        from src.application.source_identity import merge_geometry_sources
+        merge_geometry_sources(result, external)
         result.setdefault("release_blockers", []).append("已检查外部Gerber；与BRD版本/原点一致性仍需核实")
         result["external_gerber_result"] = external
     if request.auto_manufacturing and request.odb_path:
@@ -124,9 +126,13 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     from src.domain.inspection_state import reconcile_inspections
     reconcile_inspections(result)
     finalize_verdict(result, geometry={"geometry_complete": result.get("geometry_complete", False)})
+    from src.application.common import attach_summary
+    attach_summary("pcb", result, result.get("input_fingerprints", []))
     if result.get("manufacturing_export", {}).get("directory"):
         import json
         path = Path(result["manufacturing_export"]["directory"]) / "analysis.json"
+        from src.infrastructure.cancellation import checkpoint
+        checkpoint()
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False, default=str), encoding="utf-8")
     return result
 
@@ -215,29 +221,38 @@ def verify_analysis_sources(result):
         raise ValueError("PCB 能力 YAML 已变化，请重新分析")
 
 
-def _analyze_external(request, design, options, geometry_options):
+def _analyze_external(request, design, options, geometry_options, geometry_only=False):
     # BRD supplements accept the same Gerber file/archive formats as standalone
     # import, while fingerprints remain bound to the durable original input.
-    if request.gerber_dir and not Path(request.gerber_dir).is_dir() and not request.auto_gerber:
+    if request.gerber_dir and not Path(request.gerber_dir).is_dir():
         from src.adapters.gerber_input import staged_gerbers
         with staged_gerbers(request.gerber_dir) as folder:
-            result = _analyze_external_folder(replace(request, gerber_dir=str(folder)), design, options, geometry_options)
+            result = _analyze_external_folder(replace(request, gerber_dir=str(folder)), design, options, geometry_options, geometry_only)
             result["gerber_folder"] = str(Path(request.gerber_dir).resolve())
+            from src.application.source_identity import register_geometry
+            old_id = result.pop("primary_gerber_source_id", None)
+            if old_id:
+                result.get("geometry_sources", {}).pop(old_id, None)
+            register_geometry(result, result["gerber_folder"], "gerber", [r for key in ("problem_locations", "issues", "items", "hole_measurements") for r in result.get(key, []) if r.get("source_id") == old_id])
             result["analysis_fingerprints"] = []  # staged directory no longer exists; original is hashed by caller
             result.setdefault("release_blockers", []).append("外部Gerber归档与BRD版本/坐标尚未验证，禁止自动叠加")
             return result
-    return _analyze_external_folder(request, design, options, geometry_options)
+    return _analyze_external_folder(request, design, options, geometry_options, geometry_only)
 
 
-def _analyze_external_folder(request, design, options, geometry_options):
+def _analyze_external_folder(request, design, options, geometry_options, geometry_only=False):
     from src.pcb_geometry_data import ensure_geometry_folder
     from src.pcb_locations import attach_locations
     bundle = (None if request.odb_path and not request.gerber_dir else
               ensure_geometry_folder(request.brd_path, request.gerber_dir,
-                                     request.editor_path, force_export=request.auto_gerber))
-    result = analyze_design(design, **options)
-    result = attach_locations(result, request.brd_path, design_unit=request.design_unit,
-                              extra_dirs=[request.coordinate_dir] if request.coordinate_dir else [])
+                                     request.editor_path, force_export=request.auto_gerber and not request.gerber_dir))
+    if geometry_only:
+        result = dict(items=[], issues=[], problem_locations=[], copper_um=design.get("copper_um"),
+                      rule_sha256=capability_fingerprint(request.factory))
+    else:
+        result = analyze_design(design, **options)
+        result = attach_locations(result, request.brd_path, design_unit=request.design_unit,
+                                  extra_dirs=[request.coordinate_dir] if request.coordinate_dir else [])
     if request.odb_path and not request.gerber_dir:
         from src.odb_dfm import analyze_odb, attach_odb_result
         preview_dir = Path(mkdtemp(prefix="evan-odb-dfm-"))

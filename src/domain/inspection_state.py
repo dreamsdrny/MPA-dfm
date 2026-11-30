@@ -14,6 +14,10 @@ ALIASES = {
     "npth_to_edge": "npth_to_edge", "pad_to_mask_clearance": "pad_to_mask_clearance", "layer_pad_to_mask_clearance": "pad_to_mask_clearance",
     "gerber_npth_edge": "npth_to_edge", "gerber_pad_mask_clearance": "pad_to_mask_clearance",
     "gerber_pad_mask_covered": "pad_to_mask_clearance",
+    "gerber_drill_diameter_max": "max_mech_drill",
+    "gerber_npth_copper": "npth_to_copper",
+    "gerber_pth_spacing": "pth_to_pth_spacing",
+    "test_pad_diameter": "test_pad_2wire",
 }
 
 
@@ -26,6 +30,8 @@ def reconcile_inspections(result):
     items = [row for row in result.setdefault("items", []) if row.get("source") != "统一检查状态"]
     groups = defaultdict(list)
     for item in items:
+        if item.get("field") == "gerber_copper_scan":
+            continue  # Per-layer execution summary, not another independent rule.
         key = item.get("check_key") or check_key(item.get("field", "")) or item.get("item", "")
         if key:
             item["check_key"] = key
@@ -47,7 +53,8 @@ def reconcile_inspections(result):
                 evidence[key].append(dict(scope="未取得的铜层", inspected=False, complete=False))
     for row in result.get("inspection_evidence", []):
         evidence[row["check_key"]].append(dict(row, scope=row.get("scope", ""), inspected=bool(row.get("inspected")), complete=bool(row.get("complete"))))
-    coverage_rules = {"npth_to_edge": ("npth_to_edge",), "pad_to_mask_clearance": ("pad_to_mask_clearance",)}
+    coverage_rules = {"npth_to_edge": ("npth_to_edge",), "pad_to_mask_clearance": ("pad_to_mask_clearance",),
+                      "different_net_hole_spacing": ("pth_to_pth_spacing",)}
     for row in result.get("geometry_coverage", []):
         for key in coverage_rules.get(row.get("rule"), ()):
             evidence[key].append(dict(row, scope=row.get("layer", ""), inspected=row.get("status") in ("partial", "measured"),
@@ -57,17 +64,30 @@ def reconcile_inspections(result):
     for key in sorted(set(groups) | set(evidence)):
         entries, scans = groups[key], evidence[key]
         inspected = [row for row in scans if row["inspected"]]
-        available = bool(inspected) or any(row.get("design") is not None for row in entries)
+        available = bool(inspected) or any(row.get("available") for row in scans) or any(row.get("design") is not None for row in entries)
         actual = [row for row in entries if row.get("status") in ("fail", "warn_limit", "pass")]
         failures = [row for row in entries if row.get("status") == "fail"]
         partial = bool(scans) and (not all(row["inspected"] and row["complete"] for row in scans))
         phase = "partial" if (inspected or actual) and partial else "checked" if inspected or actual else "available" if available else "unavailable"
         verdict = "fail" if failures else "review" if phase != "checked" or any(row.get("status") == "warn_limit" for row in entries) else "within_scope"
-        state = dict(check_key=key, label=next((row.get("item") for row in entries if row.get("item")), key),
+        state = dict(check_key=key, label=next((row.get("item") for row in entries if row.get("item")),
+                                            next((r["label"] for r in scans if r.get("label")), key)),
                      phase=phase, phase_label=LABELS[phase], verdict=verdict, verdict_label=VERDICTS[verdict],
-                     scopes=[dict(scope=row.get("scope", ""), phase="checked" if row["inspected"] and row["complete"] else "partial" if row["inspected"] else "unavailable") for row in scans],
+                      scopes=[dict(scope=scope, phase=phase) for scope, phase in dict.fromkeys(
+                          (row.get("scope", ""), "checked" if row["inspected"] and row["complete"] else "partial" if row["inspected"] else "unavailable") for row in scans)],
                      full_board_complete=False, sources=sorted({str(row.get("source") or row.get("source_detail") or "") for row in entries + scans} - {""}),
-                     evidence_count=len(actual), failure_count=len(failures))
+                      evidence_count=len(actual), failure_count=len(failures))
+        state["required_data"] = "；".join(dict.fromkeys(str(r.get("required_data")) for r in scans if r.get("required_data")))
+        if not state["required_data"] and phase == "unavailable":
+            state["required_data"] = next((str(r.get("message")) for r in entries if r.get("message")), "缺当前来源的实际测量/适用规则")
+        if phase == "partial" and not state["required_data"]:
+            state["required_data"] = "；".join(dict.fromkeys(str(r["note"]) for r in scans if r.get("note"))) or "仅已列对象/图形范围；仍需完整对象语义与未扫描范围复核"
+        state["measured_values"] = [dict(scope=r.get("scope", ""), measured=r["measured"], source=r.get("source", ""))
+                                    for r in scans if r.get("measured") is not None]
+        if key in ("line_width", "line_spacing", "solder_mask_bridge") and not state["required_data"]:
+            state["required_data"] = {"line_width":"逐层铜厚与最终铜；已扫描描画/窄颈候选，不是完整骨架最小线宽证明",
+                "line_spacing":"逐层最终铜及网络；独立铜块/窄槽候选不能代替完整网络DRC",
+                "solder_mask_bridge":"同面阻焊、明确铜厚档位与焊盘语义；板厂文件无该档位时不得自造阈值"}[key]
         states.append(state)
         if inspected:
             for row in entries:
@@ -96,7 +116,7 @@ def reconcile_inspections(result):
         # repeated reconciliation or promote a partial scan to a complete check.
         for entry in cap.get("ledger", []):
             state = states_by_key.get(check_key(entry.get("check_key", "")))
-            if not state or entry.get("state") == "未接入":
+            if not state:
                 continue
             phase = state["phase"]
             entry.update(phase=phase, inspection_verdict=state["verdict"])
@@ -109,6 +129,9 @@ def reconcile_inspections(result):
                 entry["verdict"] = "fail" if state["verdict"] == "fail" else "review"
                 if not entry.get("need"):
                     entry["need"] = "补充完整检查范围与测量证据；局部检查不等于全板通过"
+            if state.get("required_data"):
+                entry["need"] = state["required_data"]
+            entry["measurements"] = state.get("measured_values", [])
         ledger = cap.get("ledger")
         if ledger is not None:
             cap.update(covered=sum(e["state"] == "已由检查判定" for e in ledger),

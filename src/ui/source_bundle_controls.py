@@ -26,10 +26,17 @@ class SourceBundleControls:
         self.gerber_panel.bundle_inputs = self._bundle_inputs
         self.odb_path.trace_add("write", self._odb_path_edited)
         self.bom_results_tab = ttk.Frame(self.results.nb, padding=8)
-        self.results.nb.add(self.bom_results_tab, text="BOM / CAD 核对")
-        self.bom_result_summary = tk.StringVar(value="未导入BOM；身份核对不等于装配几何或全板放行")
+        self.results.nb.add(self.bom_results_tab, text="BOM / BRD 器件核对")
+        self.bom_result_summary = tk.StringVar(value="导入BOM与当前.brd器件核对；BRD器件未提取时不使用ODB++代替")
         ttk.Label(self.bom_results_tab, textvariable=self.bom_result_summary, style="CardHint.TLabel").pack(fill=tk.X, pady=(0, 6))
         host = ttk.Frame(self.bom_results_tab)
+        self._bom_page = 0
+        pager = ttk.Frame(self.bom_results_tab)
+        pager.pack(fill=tk.X)
+        self.bom_page_status = tk.StringVar()
+        ttk.Label(pager, textvariable=self.bom_page_status).pack(side=tk.LEFT)
+        ttk.Button(pager, text="上一页", command=lambda: self._turn_bom_page(-1)).pack(side=tk.RIGHT)
+        ttk.Button(pager, text="下一页", command=lambda: self._turn_bom_page(1)).pack(side=tk.RIGHT)
         host.pack(fill=tk.BOTH, expand=True)
         columns = ("refdes", "part_number", "footprint", "side", "status", "issues")
         self.bom_result_tree = ttk.Treeview(host, columns=columns, show="headings")
@@ -46,15 +53,32 @@ class SourceBundleControls:
         if not hasattr(self, "bom_result_tree") or getattr(self, "_bom_display_result", None) is result:
             return
         self._bom_display_result = result
+        self._bom_page = 0
+        self._render_bom_page()
+
+    def _turn_bom_page(self, delta):
+        rows = ((self.last_result or {}).get("bom_analysis") or {}).get("rows", [])
+        self._bom_page = min(max(0, self._bom_page + delta), max(0, (len(rows) - 1) // 100))
+        self._render_bom_page()
+
+    def _render_bom_page(self):
+        result = self.last_result
         self.bom_result_tree.delete(*self.bom_result_tree.get_children())
         analysis = (result or {}).get("bom_analysis")
         if not analysis:
+            self.bom_page_status.set("尚无BOM结果")
             self.bom_result_summary.set("未生成BOM核对结果；导入BOM后重新执行，未知不放行")
             return
-        self.bom_result_summary.set(f"BOM {analysis['total']} 位号 · CAD {analysis['cad_total']} · 已匹配 {analysis['matched']} · 问题/待复核 {len(analysis['findings'])}；不等于完整装配检查")
-        for row in analysis["rows"]:
+        self.bom_result_summary.set(f"BOM {analysis['total']} 位号 · BRD {analysis.get('brd_total', analysis.get('cad_total', 0))} 器件 · 已核实 {analysis['matched']} · 问题/待复核 {len(analysis['findings'])}；只核对当前.brd")
+        if analysis.get("inventory_reason"):
+            self.bom_result_summary.set(self.bom_result_summary.get()+"；"+analysis["inventory_reason"])
+        rows = analysis["rows"]
+        self.bom_page_status.set(f"第 {self._bom_page+1}/{max(1, (len(rows)+99)//100)} 页 · 每页100条 · 完整记录保留在报告")
+        for row in rows[self._bom_page*100:(self._bom_page+1)*100]:
             self.bom_result_tree.insert("", "end", values=(row["refdes"], row.get("part_number", ""),
-                row.get("footprint", ""), row.get("side", ""), row["status"], "；".join(row.get("issues", []))))
+                row.get("footprint", ""), "BOM:"+row.get("bom_side", row.get("side", ""))+" / BRD:"+row.get("brd_side", row.get("cad_side", "")),
+                {"review":"待复核", "conflict":"冲突", "matched":"一致", "dnp":"DNP一致", "brd_only":"仅BRD存在"}.get(row["status"], row["status"]),
+                "；".join(row.get("issues", []))))
 
     def _odb_path_edited(self, *_):
         if self._changing_board:
@@ -127,6 +151,9 @@ class SourceBundleControls:
             return True
         except ValueError as exc:
             self.run_button.configure(state=tk.DISABLED)
+            self.tasks.cancel_all()  # cancellation must precede a blocking native message box
+            if hasattr(self, "impedance_panel"):
+                self.impedance_panel.tasks.cancel_all()
             messagebox.showerror("授权不可用", str(exc) + "\n软件将关闭，请联系发行管理员。", parent=self.win)
             self._finish_close()
             return False

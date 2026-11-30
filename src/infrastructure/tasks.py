@@ -30,8 +30,10 @@ class TaskExecutor:
             try:
                 value = work()
             except BaseException as exc:  # noqa: BLE001  将 worker 异常转换为队列消息
-                from src.diagnostics import log_exception
-                log_exception("background task " + key, type(exc), exc, exc.__traceback__)
+                from src.infrastructure.cancellation import TaskCancelled
+                if not isinstance(exc, TaskCancelled):
+                    from src.diagnostics import log_exception
+                    log_exception("background task " + key, type(exc), exc, exc.__traceback__)
                 delivery.put((key, False, str(exc)))
             else:
                 delivery.put((key, True, value))

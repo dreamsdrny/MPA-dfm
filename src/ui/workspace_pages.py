@@ -1,5 +1,6 @@
 """Presentation-only workspace pages. Analysis services remain in DFMDialog."""
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk
 
 from src.ui.theme import Card
@@ -64,10 +65,14 @@ class WorkspacePages:
         bar = FlowBar(self.layout_page, padding=(0, 0, 0, 8))
         bar.pack(fill=tk.X)
         self.layout_kind = tk.StringVar(value="Gerber")
+        self.layout_source_id = tk.StringVar()
+        self.layout_source_choices = {}
         bar.add(ttk.Combobox(bar, textvariable=self.layout_kind, values=("Gerber", "ODB++"),
                             state="readonly", width=12))
         bar.add(ttk.Button(bar, text="载入本轮结果", command=lambda: self._open_viewer(
             "odb" if self.layout_kind.get() == "ODB++" else "gerber", analysis=True)))
+        self.layout_source_combo = bar.add(ttk.Combobox(bar, textvariable=self.layout_source_id,
+            values=(), state="readonly", width=28))
         bar.add(ttk.Button(bar, text="演示板", command=self._show_layout_demo))
         bar.add(ttk.Button(bar, text="独立窗口 ↗", command=self._detach_layout))
         if self._top_layout:
@@ -158,6 +163,14 @@ class WorkspacePages:
             build_report_preferences(self, card.content)
 
     def _refresh_workspace_context(self):
+        if hasattr(self, "layout_source_combo"):
+            registry = (self.last_result or {}).get("geometry_sources", {})
+            choices = {f"{r['kind']} · {Path(r['path']).name} · {key[-6:]}": key for key, r in registry.items()}
+            if choices != self.layout_source_choices:
+                self.layout_source_choices = choices
+                self.layout_source_combo.configure(values=tuple(choices))
+                if self.layout_source_id.get() not in choices:
+                    self.layout_source_id.set("")
         source = self.brd_path.get() or self.pcb_gerber_source.get() or self.odb_path.get()
         import os
         self.source_chip.set(os.path.basename(source)[:28] if source else "未选择数据源")

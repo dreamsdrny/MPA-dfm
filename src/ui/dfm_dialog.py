@@ -537,10 +537,12 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
             self._load_from_brd()
         else:
             from src.application.source_bundle import is_odb_source
-            if is_odb_source(path):
-                self._load_odb_source(path)
-            else:
-                self._load_gerber_source(path)
+            revision = self._input_revision
+            def detected(odb):
+                if revision == self._input_revision:
+                    (self._load_odb_source if odb else self._load_gerber_source)(path)
+            self.tasks.submit("source-detect", lambda: is_odb_source(path), detected,
+                lambda error: messagebox.showerror("资料识别失败", error, parent=self.win))
 
     def _load_gerber_source(self, path):
         if self._pcb_inputs_busy():
@@ -573,7 +575,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
 
     def _pcb_inputs_busy(self):
         return self._loading or self._brd_auto_job is not None or self._editor_analysis_request is not None or any(key in self.tasks.pending for key in
-            ("brd-import", "gerber-import", "gerber-analysis", "pcb-analysis", "gerber-export", "source-odb-import", "smt-bom-import"))
+            ("brd-import", "gerber-import", "gerber-analysis", "pcb-analysis", "gerber-export", "source-odb-import", "smt-bom-import", "source-detect"))
 
     def _import_gerber_file(self):
         self._import_pcb_file()
@@ -1237,10 +1239,13 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         revision = self._input_revision
         result = deepcopy(self.last_result)
         result_id = self.last_result
+        selected_source = self.layout_source_choices.get(self.layout_source_id.get())
+        if selected_source and result.get("geometry_sources", {}).get(selected_source, {}).get("kind") != kind:
+            selected_source = None
 
         def work():
             from src.application.geometry_view import result_view
-            return result_view(result, kind)
+            return result_view(result, kind, source_id=selected_source)
 
         def done(payload):
             state["pending"] = False
@@ -1565,9 +1570,30 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         self._start_editor(export=True)
 
     def _open_problem_point(self, point):
+        registry = (self.last_result or {}).get("geometry_sources", {})
+        identity = point.get("source_id")
+        selected = registry.get(identity)
+        if selected:
+            if point.get("coordinate_frame_id") != selected["coordinate_frame_id"]:
+                self.status_var.set("问题坐标系未验证，未定位")
+                return
+            if selected["kind"] in ("gerber", "odb") and (self._gerber_active() or point.get("brd_alignment") is not True):
+                for label, key in self.layout_source_choices.items():
+                    if key == identity:
+                        self.layout_source_id.set(label)
+                        break
+                self._pending_layout_point = dict(point)
+                self._open_viewer(selected["kind"], analysis=True)
+                return
         if self._gerber_active():
+            if registry:
+                self.status_var.set("问题没有可验证的制造来源，未定位")
+                return
             self._pending_layout_point = dict(point)
             self._open_viewer("gerber", analysis=True)
+            return
+        if point.get("brd_alignment") is False:
+            self.status_var.set("来源到BRD坐标对齐未验证，未启动Allegro定位")
             return
         self._start_editor(point=point)
 
@@ -1963,11 +1989,6 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         odb_exporter = self.odb_exporter.get().strip()
         bom_path = self.smt.bom_path.get().strip()
         from src.infrastructure.snapshots import capture_sources, verify_sources
-        try:
-            bom_sources = capture_sources([bom_path]) if bom_path else []
-        except (ValueError, OSError) as exc:
-            messagebox.showwarning("BOM未就绪", str(exc), parent=self.win)
-            return
 
         request = PCBAnalysisRequest(
             brd_path=brd_path, design=deepcopy(design), **options, coordinate_dir=coordinate_dir,
@@ -1998,6 +2019,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         def compute():
             from dataclasses import replace
             from src.application.brd_extraction import prepare_brd_data
+            bom_sources = capture_sources([bom_path]) if bom_path else []
             verify_sources(bom_sources)
             self._manufacturing_stage_queue.put((revision, "extracta"))
             payload = prepare_brd_data(brd_path, extraction_output, editor_path, min(request.timeout, 90))

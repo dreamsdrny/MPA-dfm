@@ -1,0 +1,56 @@
+"""Bounded parser/GEOS children for packaged background workers."""
+import importlib
+import multiprocessing
+import sys
+import time
+
+from src.infrastructure.cancellation import checkpoint, current_token
+from src.infrastructure.windows_job import OwnedJob
+
+
+def _worker(send, module, name, args, kwargs):
+    try:
+        value = getattr(importlib.import_module(module), name)(*args, **kwargs)
+        send.send((True, value))
+    except BaseException as exc:
+        send.send((False, str(exc)))
+    finally:
+        send.close()
+
+
+def isolated_call(module, name, args=(), kwargs=None, timeout=90, force=False):
+    # Unit-level calls remain directly testable; packaged UI workers always
+    # isolate parsing so cancellation can terminate a stalled native GEOS call.
+    if not force and (not getattr(sys, "frozen", False) or current_token() is None):
+        checkpoint()
+        value = getattr(importlib.import_module(module), name)(*args, **(kwargs or {}))
+        checkpoint()
+        return value
+    ctx = multiprocessing.get_context("spawn")
+    receive, send = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_worker, args=(send, module, name, args, kwargs or {}), daemon=True)
+    child.start()
+    send.close()
+    job = None
+    try:
+        if sys.platform == "win32":
+            job = OwnedJob(child.sentinel, memory_mb=1536)
+        deadline = time.monotonic() + timeout
+        while not receive.poll(.05):
+            checkpoint()
+            if time.monotonic() > deadline:
+                raise ValueError(f"解析超过 {timeout}s 预算，子进程已终止；检查未完成")
+            if not child.is_alive():
+                raise ValueError("解析子进程异常退出，检查未完成")
+        ok, value = receive.recv()
+        checkpoint()
+        if not ok:
+            raise ValueError(value)
+        return value
+    finally:
+        receive.close()
+        if job:
+            job.close()
+        if child.is_alive():
+            child.terminate()
+        child.join(timeout=10)

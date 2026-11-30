@@ -32,6 +32,15 @@
       "complete": false,
       "pads": []
     },
+    "layer_roles": {},
+    "outline_role": null,
+    "manufacturing_measurements": [],
+    "test_pad_geometry": {
+      "unit": "mm", "coordinate_system": "gerber", "alignment_confirmed": false, "pads": []
+    },
+    "trace_geometry": {
+      "unit": "mm", "coordinate_system": "gerber", "alignment_confirmed": false, "traces": []
+    },
     "copper_balance": {"cell_mm": 10, "max_delta_percent": null},
     "scan_limits": {
       "batch_size": 256,
