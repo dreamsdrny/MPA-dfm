@@ -12,7 +12,11 @@ hook.write_text('import sys\nsys._evan_issuer_public = '+repr(issuer.get('public
 
 a = Analysis(
     ['mpa_dfm.py'], pathex=[], binaries=[],
-    datas=[(os.environ.get('EVAN_CONFIG_DIR','config'), 'config'), ('skill', 'skill'), ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.')] + collect_data_files('gerbonara'),
+    datas=[(os.environ.get('EVAN_CONFIG_DIR','config'), 'config'), ('skill', 'skill'),
+           ('templates/assembly_rules.json', 'templates'),
+           ('templates/hole_process_rules.json', 'templates'),
+           ('templates/smt_bom_attributes.csv', 'templates'),
+           ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.')] + collect_data_files('gerbonara'),
     hiddenimports=collect_submodules('src.ui') + collect_submodules('src.brd_analysis') + collect_submodules('src.services')
                   + collect_submodules('src.application') + collect_submodules('src.domain')
                   + collect_submodules('src.adapters') + collect_submodules('src.infrastructure'),

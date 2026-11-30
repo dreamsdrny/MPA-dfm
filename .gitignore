@@ -73,3 +73,7 @@ config/internal/application.yaml
 config/internal/pcb/
 config/internal/smt/
 config/suppliers/
+
+# Assistant session memory and local scratch notes
+.memsearch/
+
