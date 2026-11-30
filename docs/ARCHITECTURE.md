@@ -1,5 +1,7 @@
 # 架构、代码逻辑与开发说明
 
+> **当前开发导航（2026-11-30）：**请先读 [CODE_LOGIC_FRAMEWORK.md](CODE_LOGIC_FRAMEWORK.md)。下文为历史架构与交付记录，部分旧 UI、外置授权和目录说明已不适用于最新单 EXE 交付，不作为当前操作指引。
+
 > **2026-11-25 分层架构已接入并迁移实际规则/读写：**最新目录、启动合同和迁移边界见
 > [LAYERED_ARCHITECTURE.md](LAYERED_ARCHITECTURE.md)。以下内容保留既有算法与交付说明；
 > PCB 放行规则现位于 `src/domain/verdict.py`，`src/verdict.py` 保留兼容导出。

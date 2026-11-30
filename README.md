@@ -41,6 +41,12 @@ R10 根据302报告补充PTH焊接面间距、螺丝孔净空、后跟余量、�
 
 ## 目录结构
 
+当前调用链、分层职责、BOM/BRD 与制造检查源码导航及后续整理顺序，见 [代码逻辑与框架导航](docs/CODE_LOGIC_FRAMEWORK.md)。
+
+硬板/软板叠构剖面已在源码中支持板型切换、明确非铜材料和局部补强，界面与Excel共用数据模型，见 [硬板与软板叠构显示](docs/RIGID_FLEX_STACKUP.md)。该源码更新尚未重新打包进此前交付EXE。
+
+当前 BRD 主流程已集中到应用层协调器，按“可选BOM → 设计快照 → 原生提取 → 设计/BOM核对 → 同源自动导出 → 制造/一致性 → 汇总”执行，见 [BRD七阶段流程](docs/BRD_SEVEN_STAGE_PIPELINE.md)。
+
 ```text
 MPA-DFM/
 ├─ mpa_dfm.py / evan_dfm.py    统一工作台入口：启动校验 → GUI
@@ -136,7 +142,7 @@ SMT新增能力及交付说明：[多报告增量 R11](docs/SMT_MULTI_REPORT_R11
 审计后源码修复：[R17 结果一致性、坐标成员、查看器与报告](docs/AUDIT_FIXES_R17.md)。修正占位覆盖误计、状态丢失、装配失败摘要、跨阈值串坐标、滚轮低清循环/透明层、显式导入用途、单一定时器与页签导航；完整坐标明细不再截断。尚未重打包，旧交付仍为原版。R15/R16 上述历史效果说明以审计和 R17 验证边界为准。
 界面重构：[R18 侧栏工作台与嵌入式版图](docs/WORKSPACE_VISUAL_R18.md)。参考 Qiao 界面的页面组织，集中数据源/执行/报告入口，参数与问题分离，新增隔离的合成演示板；截图和动图见 `output/r18_ui/final_demo/`。保留原有算法与放行门槛，尚未重打包 EXE。
 当前版本：[R19 白色原始 MPA 对比布局与孔工艺](docs/CLASSIC_WHITE_HOLE_PROCESS_R19.md)。恢复左设置/右原始不符合项，保留R18代码；新增树脂via→非塞孔大孔15mil**中心距**、直径补偿后孔边距、内层孔铜距及盲埋孔跨度复核，文件规则缺失不判通过。
-最新交付：[MPA-DFM.0.0.2 BOM对BRD与制造检查补齐](docs/BRD_BOM_MANUFACTURING_CHECKS.md)。BOM只使用当前BRD哈希绑定的原生器件清单，不以ODB++/对象JSON替代；补齐NC孔径/孔环证据和阻焊、丝印、单板/成型边、测试焊盘、覆盖膜及显式生产量测检查，未知/部分范围仍不放行。程序`delivery/MPA-DFM.0.0.2_BRD-BOM_Checks_20261130/MPA-DFM.0.0.2.exe`，ZIP同目录旁；示例另有可选ZIP，主包仍只有EXE。保留[审计F01–F10修复](docs/AUDIT_FIX_F01_F10.md)、自动BRD导出、Flex修复、独立ODB++制造检查、R19和内置授权；不修改客户设计、不覆盖历史交付。
+最新交付：[MPA-DFM.0.0.2 BRD七阶段流程](docs/BRD_SEVEN_STAGE_PIPELINE.md)。Rigid/Flex共用“BRD快照→提取→设计与可选BOM核对→Gerber/NC/ODB++同源导出→制造与一致性→汇总”，新增BOM数量/范围展开/重复原记录/特殊对象分类与流程报告。程序`delivery/MPA-DFM.0.0.2_BRD_Pipeline_20261130/MPA-DFM.0.0.2.exe`，ZIP同目录旁，主包只有EXE；自动原生导出需本机对应CAD工具与许可。保留[BRD-BOM制造检查](docs/BRD_BOM_MANUFACTURING_CHECKS.md)、[审计F01–F10修复](docs/AUDIT_FIX_F01_F10.md)、Flex修复、独立Gerber/ODB++、R19和内置授权；不修改客户设计、不覆盖历史交付，未知/部分范围不放行。
 
 - 当前不提供完整的全网表跨层开短路证明、完整最小线宽骨架、全部焊盘栈 / 公差 / 装配可达性检查。
 - 未确认的孔工艺、制造资料对齐、供应商门槛或缺数据项一律阻止自动放行。
