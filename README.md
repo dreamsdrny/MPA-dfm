@@ -151,6 +151,10 @@ SMT新增能力及交付说明：[多报告增量 R11](docs/SMT_MULTI_REPORT_R11
 
 本工具用于设计阶段筛查和评审辅助，不能替代板厂 CAM 检查、DRC 签核或最终制造放行。
 
+最新交付（2026-12-01）：[自动获取参数与网络定位](docs/AUTO_PARAMETERS_NETWORKS.md)。执行 PCB 分析后自动回填全部对应参数框（所有行固定显示），无资料显示未获取原因；网络定位直接消费本轮 BRD 原生对象 / ODB++ EDA / Gerber X2 网络快照，移除手工导入坐标及生成 SKILL 按钮。程序：`delivery/MPA-DFM.0.0.2_AutoParams_Networks_20261201/MPA-DFM.0.0.2_AutoParams_Networks.exe`，同名 ZIP 在目录旁；只含一个内置授权 EXE。
+
+最新交付（0.0.3s）：[先导入再执行与网络视图](docs/IMPORT_FIRST_NETWORK_0_0_3S.md)。导入 BRD 不再自动分析；可先导入 BOM，再点击顶部执行。网络定位入口位于“版图”工具栏，支持分栏、预览/坐标/详情页签、全屏 F11、缩放和平移。最终程序：`delivery/MPA-DFM.0.0.3s_ImportFirst_NetworkView_Final_20261201/MPA-DFM.0.0.3s.exe`，同名 ZIP 在目录旁；历史交付保留。
+
 ## 许可证
 
 [GNU AGPL-3.0](LICENSE)。

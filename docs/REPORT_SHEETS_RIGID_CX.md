@@ -79,7 +79,7 @@
 ## 6. 本轮交付
 
 - 目录：`delivery/MPA-DFM.0.0.2_ReportSheets_RigidCX_20261130/`
-- 文件：`MPA-DFM.0.0.2_ReportSheets_RigidCX.exe`，41,028,461 字节，SHA-256 `f58e2fc74971e5ce56077d23c2536d58250bf06364090da362cf15865958a2f7`
+- 文件：`MPA-DFM.0.0.2_ReportSheets_RigidCX.exe`，41,027,309 字节，SHA-256 `1b78c1990bc6ccf6cff2974c1de55643b92e08207e806ce6ccfb45db83b7f53c`
 - 内置授权有效期：2026-11-30 至 2027-01-28；交付目录只有 EXE，无外部 JSON。
 - 包内自检：`--check-report-sheets <结果.json>` 用合成 Rigid CX 验证 Sheet 选择和两页叠构；`tools/verify_embedded_release.py --report-sheets` 已跑通授权/篡改/过期/缺失/GUI/模板/孔工艺/源码包/遍历/SMT/查看器/Gerber/报告 Sheet 全部用例。
 - 旧版 `delivery/MPA-DFM.0.0.2_BRD_Pipeline_20261130/MPA-DFM.0.0.2.exe` 未改动（SHA-256 `ce42ef990718c40aeba06b71777cf2f909a4bbacb2a224afb4a5ba73611a800b`）。
