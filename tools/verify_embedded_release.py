@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--brd-bom", action="store_true", help="Run BRD-only BOM and manufacturing checks acceptance")
     parser.add_argument("--brd-pipeline", action="store_true", help="Run seven-stage Rigid/Flex optional BOM workflow")
     parser.add_argument("--report-sheets", action="store_true", help="Run report sheet selection and Rigid CX stackup check")
+    parser.add_argument("--auto-parameters", action="store_true", help="Run automatic parameter backfill and network GUI acceptance")
+    parser.add_argument("--import-first-network", action="store_true", help="Run 0.0.3s manual execution and network zoom/fullscreen acceptance")
     args = parser.parse_args()
     exe, out = args.exe.resolve(), args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -85,6 +87,10 @@ def main():
             flags.append("brd-pipeline")
         if args.report_sheets:
             flags.append("report-sheets")
+        if args.auto_parameters:
+            flags.append("auto-parameters")
+        if args.import_first_network:
+            flags.append("import-first-network")
         for flag in flags:
             target = out / (flag + ".json")
             process = subprocess.run([str(test_exe), "--check-" + flag, str(target)], env=env, cwd=runtime, timeout=180)

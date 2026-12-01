@@ -36,7 +36,7 @@ def test_main_window_is_fixed_and_settings_do_not_displace_body(ui):
     assert ui.win.state() == "withdrawn"
     assert "preview_gerber_button" not in ui.__dict__
     assert [ui.params.sections.tab(tab, "text") for tab in ui.params.sections.tabs()] == [
-        "分析条件", "设计信息", "叠构核对", "待补充"]
+        "分析条件", "设计信息", "叠构核对", "自动获取参数"]
     assert [ui.results.nb.tab(tab, "text") for tab in ui.results.nb.tabs()][1] == "叠构剖面"
     assert ui.results.stackup_view is ui.params.stackup_view
     assert not hasattr(ui, "settings_win")

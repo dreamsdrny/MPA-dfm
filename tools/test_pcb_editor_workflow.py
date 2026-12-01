@@ -63,11 +63,12 @@ def test_analysis_extracts_in_worker_never_opens_editor(ui, tmp_path):
 def test_design_ui_readonly_and_no_default_copper(ui):
     names = [ui.params.sections.tab(tab, "text") for tab in ui.params.sections.tabs()]
     # 设计信息仍为只读表；叠构核对另列一页，标签不再靠“（只读）”后缀区分。
-    assert names == ["分析条件", "设计信息", "叠构核对", "待补充"]
+    assert names == ["分析条件", "设计信息", "叠构核对", "自动获取参数"]
     assert ui.results.nb.tab(1, "text") == "叠构剖面"
     assert ui.params.copper_origin == "brd"
     assert ui.params.copper_entry.winfo_manager()  # Automatic value can be explicitly overridden.
-    assert not ui.params._visible("layer_count")
+    assert ui.params._visible("layer_count")
+    assert str(ui.params.copper_entry["state"]) == "readonly"
 
 
 def test_explicit_locate_is_only_editor_open(ui):
