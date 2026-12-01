@@ -10,6 +10,7 @@ from time import perf_counter
 from pathlib import Path
 
 from gerbonara import GerberFile
+from gerbonara.rs274x import GerberParser
 from gerbonara.utils import MM
 from gerbonara.graphic_objects import Line, Arc
 from shapely.geometry import Polygon, LineString, Point, GeometryCollection
@@ -23,6 +24,13 @@ from src.layout_geometry import (ScanLimits, ScanBudgetExceeded, UnionAccumulato
                                  nearby_pairs, board_area)
 
 TOLERANCE = 0.002
+
+
+class _NetworkGerberParser(GerberParser):
+    """Gerbonara preserves TO attributes on strokes/flashes, but not regions."""
+    def _parse_region_start(self, match):
+        super()._parse_region_start(match)
+        self.current_region.attrs = dict(self.graphics_state.object_attrs)
 
 
 def identify_layer(path, header):
@@ -181,7 +189,8 @@ def _read_film(path):
     role = identify_layer(path, header)
     with warnings.catch_warnings(record=True) as notices:
         warnings.simplefilter("always")
-        gerber = GerberFile.open(path)
+        gerber = GerberFile()
+        _NetworkGerberParser(gerber).parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
         objects = []
         film = GeometryCollection()
         pending, previous_polarity = UnionAccumulator(), None
@@ -221,8 +230,14 @@ def _read_film(path):
                 diameter = getattr(aperture, "diameter", None)
                 if diameter is not None:
                     width = float(MM(diameter, aperture.unit))
+            attrs = getattr(original, "attrs", {})
+            nets = attrs.get(".N", ()) if isinstance(attrs, dict) else ()
+            # Multiple-name attributes are ambiguous; do not assign to the first.
+            net = nets[0] if len(nets) == 1 and nets[0] not in ("", "N/C") else ""
+            net = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), net)
             objects.append(dict(index=index, geometry=pieces, width=width, dark=polarity,
-                                centerline=_centerline(obj)))
+                                centerline=_centerline(obj),
+                                net=net))
         commit()
     aligned = bool(re.search(r"G04\s+File Origin:\s*Cadence Allegro", header, re.IGNORECASE))
     aligned &= not bool(re.search(r"G04\s+Mirror:\s*(?:Yes|True)", header, re.IGNORECASE))
@@ -549,7 +564,20 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
                                ("silkscreen_to_mask", silk_present and "mask_" + side in by_role and "mask_" + side not in ambiguous and bool(_to_mm(silk_cap.get("min_to_solder_mask")))),
                                ("silkscreen_to_outline", silk_present and edge_is_authoritative and bool(_to_mm(silk_cap.get("min_to_outline"))))):
             inspection_evidence.append(dict(check_key=key, scope=side, inspected=available, complete=False, source="Gerber"))
+    from src.adapters.net_inventory import gerber_inventory
+    # Record real drawable widths even when compliant (not just finding rows).
+    observed = list(extra.get("manufacturing_measurements", []))
+    for film in films:
+        key = "min_line_width" if film["role"].startswith("copper") else "silkscreen_width" if film["role"].startswith("silkscreen") else None
+        widths = [o["width"] for o in film["objects"] if o.get("dark") and o.get("width") is not None and o["width"] > 0]
+        if key and widths:
+            observed.append(dict(check_key=key, measured=min(widths), unit="mm", layer=film["role"],
+                                 source=film["path"], note="已解析描画线宽；不证明填充区/窄颈全局最小线宽"))
     return dict(checks=results, films=films, errors=errors, tolerance_mm=TOLERANCE,
+                net_inventory=gerber_inventory(films),
+                observed_measurements=observed,
+                observed_board_size=[outline.bounds[2]-outline.bounds[0], outline.bounds[3]-outline.bounds[1]] if edge_is_authoritative else None,
+                observed_layer_count=len([f for f in films if f["role"].startswith("copper")]),
                 manufacturing_measurements=extra.get("manufacturing_measurements", []),
                 hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                 inspection_evidence=inspection_evidence,
@@ -571,6 +599,12 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     from src.pcb_locations import _point, normalize_unit
     from src.dfm_rules import make_issue
     result = deepcopy(pcb)
+    if bundle.get("net_inventory") is not None:
+        result.setdefault("network_inventories", []).append(deepcopy(bundle["net_inventory"]))
+    for key in ("observed_board_size", "observed_layer_count"):
+        if bundle.get(key) is not None:
+            result[key] = deepcopy(bundle[key])
+    result.setdefault("observed_measurements", []).extend(deepcopy(bundle.get("observed_measurements", [])))
     label = bundle.get("source_label", "Gerber")
     # A source owns its own coordinate frame; attachment/merging cannot certify
     # alignment to another independently supplied set of manufacturing files.

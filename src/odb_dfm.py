@@ -111,7 +111,9 @@ def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_p
     if preview_path:
         from src.gerber_analysis import write_preview
         preview = write_preview(dict(films=list(films.values()), checks=bundle["checks"], errors=errors), preview_path)
+    from src.adapters.net_inventory import odb_inventory
     return dict(schema_version=1, input=before, selected_step=layout["selected_step"],
+                net_inventory=odb_inventory(layout),
                 hole_measurements=process["measurements"], hole_process_rules=process["rules"],
                 checks=bundle["checks"], geometry_coverage=bundle["coverage"], errors=errors,
                 warnings=layout["warnings"], object_counts=bundle["object_counts"],
@@ -133,6 +135,8 @@ def attach_odb_result(pcb, bundle, design_unit=""):
     """Reuse existing PCB issue/coordinate/report pipeline; never guess BRD alignment."""
     from src.gerber_analysis import attach_gerber_result
     bridge = dict(checks=bundle["checks"], errors=bundle["errors"], source_label="ODB++",
+                   net_inventory=bundle.get("net_inventory", {}),
+                   observed_layer_count=bundle.get("copper_layer_count"),
                    hole_measurements=bundle.get("hole_measurements", []), hole_process_rules=bundle.get("hole_process_rules", {}),
                   parsed_layers=[dict(path=r["source"], role=r["role"], objects=r["objects"], warnings=[])
                                  for r in bundle["parsed_layers"]], folder=bundle["input"]["path"],

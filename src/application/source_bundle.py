@@ -170,4 +170,8 @@ def run_independent(request, kind="gerber", odb_path="", odb_step=None, bom_path
         raise ValueError("分析期间PCB能力规则变化")
     result.setdefault("input_fingerprints", []).extend(sources)
     result["sources_used"] = dict(gerber=result.get("input_gerber", ""), odb=result.get("input_odb", ""), bom=bom_path)
+    from src.application.parameter_snapshot import attach_parameter_snapshot
+    from src.application.net_locate import attach_network_inventory
+    attach_parameter_snapshot(result, request.design)
+    attach_network_inventory(result)
     return attach_summary("pcb", finalize_bundle(result), result["input_fingerprints"])

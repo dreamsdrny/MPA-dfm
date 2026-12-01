@@ -146,7 +146,6 @@ def build_location_options(dialog, parent):
     actions.add(ttk.Button(actions, text="选择目录…", command=dialog._browse_coordinates))
     actions.add(ttk.Button(actions, text="导入 COMP_XY…", command=dialog._import_comp_xy))
     actions.add(ttk.Button(actions, text="生成坐标脚本…", command=dialog._generate_coordinates))
-    actions.add(ttk.Button(actions, text="网络定位…", command=dialog._open_net_locate))
     actions.add(ttk.Button(actions, text="打开 BRD", command=dialog._open_export_editor))
     actions.add(ttk.Checkbutton(actions, text="选点同步 Allegro", variable=dialog.sync_editor))
     actions.add(ttk.Checkbutton(actions, text="并排显示", variable=dialog.beside_editor))

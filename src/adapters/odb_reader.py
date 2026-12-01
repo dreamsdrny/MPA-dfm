@@ -162,6 +162,7 @@ def parse_odb(path, step=None, object_checks_only=False):
         eda = container.find(step_prefix + "eda/data")
         eda_text = container.text(eda) if eda else ""
         packages, nets = _packages(eda_text) if eda else ([], [])
+        result["net_names"] = nets
         from src.design_inputs.odb_connectivity import feature_links
         links, notices = feature_links(eda_text)
         result["warnings"].extend(notices)

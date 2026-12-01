@@ -6,6 +6,11 @@ def read_brd_design(path):
     return extract_brd_design(path)
 
 
+def read_brd_import(path):
+    from src.adapters.brd_reader import extract_brd_design
+    return extract_brd_design(path, include_geometry=False)
+
+
 def read_checklist_template(path):
     from src.adapters.checklist_reader import read_template
     return read_template(path)

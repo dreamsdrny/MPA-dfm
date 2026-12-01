@@ -37,6 +37,25 @@ def main(argv=None) -> int:
         if index + 1 < len(argv):
             license_path = argv[index + 1]
 
+    if "--check-import-first-network" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-import-first-network")
+        if index+1 >= len(argv):
+            raise ValueError("--check-import-first-network 需要结果路径")
+        output = Path(argv[index+1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.import_first_diagnostic import check_import_first_network
+            result = check_import_first_network(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0 if result["valid"] else 1
+
     if "--check-brd-pipeline" in argv:
         import json
         from pathlib import Path
@@ -54,6 +73,25 @@ def main(argv=None) -> int:
         except Exception as exc:
             result["error"] = str(exc)
         output.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+        return 0 if result["valid"] else 1
+
+    if "--check-auto-parameters" in argv:
+        import json
+        from pathlib import Path
+        from src.bootstrap import prepare_startup
+        index = argv.index("--check-auto-parameters")
+        if index + 1 >= len(argv):
+            raise ValueError("--check-auto-parameters 需要结果 JSON 路径")
+        output = Path(argv[index + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = {"valid": False}
+        try:
+            prepare_startup(license_path=license_path)
+            from src.ui.auto_parameters_diagnostic import check_auto_parameters
+            result = check_auto_parameters(output)
+        except Exception as exc:
+            result["error"] = str(exc)
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return 0 if result["valid"] else 1
 
     if "--check-report-sheets" in argv:

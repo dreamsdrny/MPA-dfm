@@ -376,7 +376,7 @@ def _is_through_span(span: str) -> bool:
     return parts[0].strip().upper() == "TOP" and parts[1].strip().upper() == "BOTTOM"
 
 
-def extract_brd_design(path: str, raw: Optional[bytes] = None) -> dict:
+def extract_brd_design(path: str, raw: Optional[bytes] = None, *, include_geometry=True) -> dict:
     """解析 .brd, 返回 {ok, error?, meta, design...}。
 
     数据来源分两层:
@@ -745,6 +745,14 @@ def extract_brd_design(path: str, raw: Optional[bytes] = None) -> dict:
     result["board_thickness_note"] = notes.get("board_thickness_note", "")
     result["surface_finishes"] = notes.get("surface_finishes", [])
     result["impedance"] = bool(notes.get("impedance"))
+
+    if not include_geometry:
+        # Import is a source-selection step, not a geometry analysis. Keep the
+        # original full-reader contract for execution and legacy callers.
+        result.update(ok=True, sources=sources, warnings=warnings, geometry_deferred=True,
+                      board_geometry=dict(ok=False, reason="点击执行后解析内嵌几何快照"),
+                      raw_note=dict(quickview=raw_scan.get("quickview", {}), notes=notes))
+        return result
 
     # 板框: 从 .brd 内嵌设计快照里读 BOARD GEOMETRY/OUTLINE, 用 Draw Size 标定
     snapshot = None

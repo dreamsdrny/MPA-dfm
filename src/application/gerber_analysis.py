@@ -92,6 +92,11 @@ def run_gerber_analysis(request):
         for film in geometry["films"]:
             film["path"] = source_label(film["path"])
             film["brd_alignment"] = False
+        # Attribute geometry has already been projected; preserve durable member labels.
+        for net in geometry.get("net_inventory", {}).get("nets", []):
+            for item in net.get("items", []):
+                if item.get("source"):
+                    item["source"] = source_label(item["source"])
         for rows in (geometry["checks"], geometry["parsed_layers"], geometry["copper_layer_checks"], geometry["mask_bridge_checks"], geometry.get("hole_measurements", [])):
             for row in rows:
                 for key in ("source", "path"):
@@ -112,4 +117,8 @@ def run_gerber_analysis(request):
                   analysis_mode="gerber_only", geometry_input_source="独立 Gerber 导入（无需 BRD / Cadence）",
                   analyzed_at=datetime.now().isoformat(timespec="seconds"))
     result.setdefault("problem_locations", [])
+    from src.application.parameter_snapshot import attach_parameter_snapshot
+    from src.application.net_locate import attach_network_inventory
+    attach_parameter_snapshot(result, design)
+    attach_network_inventory(result)
     return attach_summary("pcb", result, sources)

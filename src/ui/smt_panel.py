@@ -41,6 +41,7 @@ class SMTPanel(ttk.Frame):
         self.step_path=tk.StringVar(master=self)
         self.model_path=tk.StringVar(master=self)
         self._revision = 0
+        self._bom_import_generation = 0
         self._render_id = None
         self.bind("<Destroy>", self._destroyed, add="+")
         self.doc = None
@@ -267,14 +268,21 @@ class SMTPanel(ttk.Frame):
             self.evidence_path.set(path)
 
     def _browse_bom(self):
+        if any(key in self.tasks.pending for key in
+               ("smt-bom-import", "pcb-analysis", "smt-analysis", "gerber-analysis", "gerber-export")):
+            return
         path = filedialog.askopenfilename(parent=self.winfo_toplevel(), title="导入同版 BOM（位号精确关联）",
             filetypes=[("BOM", "*.csv *.xlsx *.xlsm *.tsv *.txt")])
         if path:
             from src.application.smt_bom import inspect_bom
             self.bom_button.configure(state=tk.DISABLED)
-            revision = self._revision
+            self._bom_import_generation += 1
+            generation = self._bom_import_generation
+            previous_path = self.bom_path.get()
             def done(bom):
-                if revision != self._revision:
+                # Applying this BRD's import fields is not a BOM replacement.
+                # Board clear/switch and a second BOM selection still reject it.
+                if generation != self._bom_import_generation or self.bom_path.get() != previous_path:
                     self.summary.set("BOM 读取期间输入已变化，未采用旧导入结果")
                     return
                 self.bom_path.set(path)
@@ -407,6 +415,7 @@ class SMTPanel(ttk.Frame):
         self.summary.set("输入已变化，请重新执行 SMT 分析")
         self.supplement_paths.set("ODB++："+self.odb_path.get()+"  STP："+self.step_path.get()+"  映射："+self.model_path.get())
         if clear_inputs:
+            self._bom_import_generation += 1
             self.evidence_path.set("")
             self.bom_path.set("")
             self.gerber_path.set("")

@@ -1,28 +1,15 @@
-"""DFM 对话框左栏: 设计参数表单.
+"""All PCB parameter rows stay visible and are automatically backfilled.
 
-职责:
-  - 画 BRD 行 (浏览 / 带入) 与板厂、板型、能力等级、铜厚等选项
-  - 画出设计参数 (按类别分带, 可滚动), 每行都标出取值来源
-  - 从 .brd 自动带入能读到的值; 这些行默认**隐藏**(不占界面), 判定时照样使用,
-    需要核对/覆盖时勾选「显示 BRD 带入项」即可展开
-  - 只把"人工才能给"的项摆在界面上: 板框、阻焊、丝印、拼板、覆盖膜等
-  - 收集当前表单值 -> analyze_design() 需要的 design 字典;
-    只有「BRD 读到的」和「人工确认过的」值参与判定, 示例值不算
-不含分析逻辑, 也不直接弹窗。
-
-来源标签:
-    BRD   绿色, 从 .brd 约束对象/钻孔表/焊盘栈读出来的真实值
-    手工  蓝色, 用户自己填或确认过的值
-    示例  橙色, 表单预填值, 用户没动过 -> 不参与判定
-    待填  灰色, BRD 也没有、用户也没填
+entries/origins/sources own design inputs. display_entries/field_notes own the
+current analysis projection; local measurements never become next-run inputs.
+Unknowns are explicit, without example values or implied manual requirements.
 """
 import tkinter as tk
 import math
 from tkinter import ttk, filedialog, messagebox
 
 from src.application.pcb_inputs import (BRD_COMPONENT_CAP, CATEGORY_HINTS, DFM_FIELDS,
-                            FIELD_META, brd_design_values, brd_extra_values, layer_label,
-                            surface_finish_choices)
+                            FIELD_META, brd_design_values, brd_extra_values, layer_label)
 from src.ui.theme import COLORS
 from src.ui.widgets import combo_cell, scroll_area
 from src.ui.responsive import FlowBar
@@ -32,7 +19,7 @@ _ORIGIN_TAG = {
     "brd": ("BRD", COLORS["success"]),
     "manual": ("手工", COLORS["primary"]),
     "default": ("示例", COLORS["warn"]),
-    "empty": ("待填", COLORS["faint"]),
+    "empty": ("未知", COLORS["faint"]),
 }
 
 
@@ -71,6 +58,9 @@ class ParamPanel(ttk.Frame):
         self.count_var = tk.StringVar(value="")
 
         self.entries = {}
+        self.display_entries = {}
+        self.field_notes = {}
+        self.analysis_snapshot = None
         self.origins = {}
         self.sources = {}
         self.via_kind_unknown = []
@@ -127,7 +117,7 @@ class ParamPanel(ttk.Frame):
         manual = ttk.Frame(self.sections, style="Card.TFrame", padding=8)
         self.sections.add(basic, text="分析条件")
         self.sections.add(stack, text="设计信息")
-        self.sections.add(manual, text="待补充")
+        self.sections.add(manual, text="自动获取参数")
         section_stack = ttk.Frame(self.sections, style="Card.TFrame", padding=(8, 6))
         self.sections.insert(2, section_stack, text="叠构核对")
         opts = ttk.Frame(basic, style="Card.TFrame")
@@ -145,23 +135,28 @@ class ParamPanel(ttk.Frame):
 
         self.supplement_options = ttk.Frame(manual, style="Card.TFrame")
         self.supplement_options.pack(fill=tk.X, pady=(0, 8))
-        self.copper_label = ttk.Label(self.supplement_options, text="外层成品铜厚 μm（未获取时补充）")
-        self.copper_entry = ttk.Entry(self.supplement_options, textvariable=self.copper_um, width=12)
+        self.copper_label = ttk.Label(self.supplement_options, text="外层铜厚 μm（自动读取；设计值非成品实测）")
+        self.copper_display = tk.StringVar(value="未获取")
+        self.copper_entry = ttk.Entry(self.supplement_options, textvariable=self.copper_display, width=12, state="readonly")
         self.copper_label.pack(anchor="w")
         self.copper_entry.pack(fill=tk.X)
         surface_host = ttk.Frame(self.supplement_options, style="Card.TFrame")
         surface_host.pack(fill=tk.X)
-        self.surface_combo = combo_cell(surface_host, 0, 0, "表面处理", self.surface_finish,
-                                        surface_finish_choices(), None)
+        self.surface_display = tk.StringVar(value="未获取")
+        ttk.Label(surface_host, text="表面处理").pack(anchor="w")
+        self.surface_combo = ttk.Entry(surface_host, textvariable=self.surface_display, state="readonly")
+        self.surface_combo.pack(fill=tk.X)
 
         flags = ttk.Frame(manual, style="Card.TFrame")
         flags.pack(fill=tk.X, pady=(8, 0))
-        ttk.Checkbutton(flags, text="极性已标注", variable=self.polarity_var,
-                        style="Card.TCheckbutton").pack(side=tk.LEFT)
-        ttk.Checkbutton(flags, text="已拼板", variable=self.panelized_var,
-                        style="Card.TCheckbutton").pack(side=tk.LEFT, padx=(14, 0))
+        self.flag_displays = {}
+        for key, label in (("polarity_marked", "极性已标注"), ("panelized", "已拼板")):
+            ttk.Label(flags, text=label).pack(anchor="w")
+            variable = tk.StringVar(value="未获取")
+            self.flag_displays[key] = variable
+            ttk.Entry(flags, textvariable=variable, state="readonly").pack(fill=tk.X)
         ttk.Label(manual, style="CardHint.TLabel", wraplength=300, justify=tk.LEFT,
-                  text="仅补充未获取资料；未填写不使用默认值。极性/拼板按实际资料确认。"
+                  text="执行 PCB 分析后自动回填全部对应框。未获取会说明原因，不需逐项手填；局部几何值不等于全板或成品实测。"
                        ).pack(fill=tk.X, pady=(4, 0))
         self.sync_levels()
         self.stackup_button = ttk.Button(manual, text="导入叠构 JSON（含 Stack-up Rigid CX）",
@@ -230,6 +225,8 @@ class ParamPanel(ttk.Frame):
             var = tk.StringVar(value=default)
             var.trace_add("write", lambda *_a, k=key: self._on_edit(k))
             self.entries[key] = var
+            self.display_entries[key] = tk.StringVar(value="未获取")
+            self.field_notes[key] = tk.StringVar(value="执行分析后自动获取")
             self.origins[key] = "default" if default else "empty"
         self._render_fields()
 
@@ -282,10 +279,16 @@ class ParamPanel(ttk.Frame):
             else:
                 kind = "未获取"
             self.design_tree.insert("", "end", values=(label, value if origin in ("brd", "manual") and value else "未获取", kind))
-        self.copper_label.configure(text="外层成品铜厚 μm（可覆盖；逐层确认优先）")
+        self.copper_label.configure(text="外层铜厚 μm（自动读取；设计值非成品实测）")
 
     def apply_native(self, payload):
         """Worker results are applied on Tk thread without overwriting manual data."""
+        for key, source in list(self.sources.items()):
+            if (key in self.entries and self.origins.get(key) != "manual"
+                    and str(source.get("source", "")).startswith("BRD extracta ")
+                    and key not in payload.get("updates", {})):
+                self._set(key, "")
+                self.set_origin(key, "empty")
         self._info["native_extraction"] = payload
         if not self.stackup_sources:
             self.stackup = []
@@ -378,6 +381,8 @@ class ParamPanel(ttk.Frame):
 
     def _refresh_stackup(self):
         from src.application.pcb_inputs import copper_layers
+        self.copper_display.set(self.copper_um.get() or "未获取 / 见逐层叠构")
+        self.surface_display.set(self.surface_finish.get() or "未获取")
         try:
             rows = copper_layers(dict(stackup=self.stackup, layers=self.layers,
                 layer_count=self.entries["layer_count"].get().strip()), self.copper_um.get().strip() or None)
@@ -467,8 +472,8 @@ class ParamPanel(ttk.Frame):
 
     # ------------------------------------------------------------ 参数行渲染
     def _visible(self, key: str) -> bool:
-        """BRD 读到的行默认不显示 (判定仍用它), 勾选后展开。"""
-        return self.origins.get(key) != "brd"
+        """All fields stay visible, including already acquired values."""
+        return True
 
     def _render_fields(self) -> None:
         """按当前来源重画参数行; 变量保存在 self.entries 里, 重画不丢值。"""
@@ -492,13 +497,16 @@ class ParamPanel(ttk.Frame):
                 row += 1
             ttk.Label(self._host, text=label, style="Card.TLabel",wraplength=210).grid(
                 row=row, column=0, sticky=tk.W, pady=1)
-            ttk.Entry(self._host, textvariable=self.entries[key], width=9).grid(
+            ttk.Entry(self._host, textvariable=self.display_entries[key], width=12, state="readonly").grid(
                 row=row, column=1, sticky=tk.E, padx=(8, 4), pady=1)
             tag = tk.Label(self._host, text="", font=self._font_tag, anchor=tk.W,
                            bg=COLORS["card"], width=4)
             tag.grid(row=row, column=2, sticky=tk.W, pady=1)
             self.tags[key] = tag
             self._paint_tag(key)
+            row += 1
+            ttk.Label(self._host, textvariable=self.field_notes[key], style="CardHint.TLabel",
+                      wraplength=320).grid(row=row, column=0, columnspan=3, sticky="w", pady=(0, 4))
             row += 1
         self._host.columnconfigure(0, weight=1)
 
@@ -538,6 +546,8 @@ class ParamPanel(ttk.Frame):
     def _on_edit(self, key: str) -> None:
         if self._mute:
             return
+        if key in self.display_entries:
+            self.display_entries[key].set(self.entries[key].get() or "未获取")
         # 用户自己改过 -> 视为人工确认值, 参与判定
         if self.origins.get(key) != "manual":
             self.origins[key] = "manual"
@@ -555,6 +565,8 @@ class ParamPanel(ttk.Frame):
                 var.set("%g" % value)
             else:
                 var.set(str(value))
+            if key in self.display_entries:
+                self.display_entries[key].set(var.get() or "未获取")
         finally:
             self._mute = False
 
@@ -565,6 +577,8 @@ class ParamPanel(ttk.Frame):
         else:
             self.sources.pop(key, None)
         self._paint_tag(key)
+        if key in self.field_notes:
+            self.field_notes[key].set((source or {}).get("source") or "本轮尚未取得明确资料")
 
     def _refresh_counter(self) -> None:
         brd = sum(1 for k, o in self.origins.items() if o == "brd")
@@ -572,12 +586,11 @@ class ParamPanel(ttk.Frame):
         default = sum(1 for k, o in self.origins.items()
                       if o == "default" and self.entries[k].get().strip())
         empty = sum(1 for k, o in self.origins.items() if o == "empty")
-        parts = [f"自动读取 {brd} 项（设计信息只读）",
-                 f"手工确认 {manual} 项", f"待填 {empty} 项"]
+        parts = [f"自动读取 {brd} 项", f"明确确认 {manual} 项", f"未获取 {empty} 项"]
         if default:
             parts.append(f"示例未确认 {default} 项")
         self.count_var.set(
-            " · ".join(parts) + "\n待填与未确认示例值不参与判定。")
+            " · ".join(parts) + "\n执行后自动回填；未获取不使用默认值判定。")
         if default and not self._confirm_shown:
             self.confirm_btn.pack(side=tk.RIGHT)
             self._confirm_shown = True
@@ -585,6 +598,46 @@ class ParamPanel(ttk.Frame):
             self.confirm_btn.pack_forget()
             self._confirm_shown = False
         self._refresh_design_info()
+
+    def apply_analysis_snapshot(self, snapshot):
+        """Tk-thread display projection only; never feed scan samples into read_design."""
+        self.analysis_snapshot = snapshot
+        known = 0
+        for key, row in snapshot.get("fields", {}).items():
+            if key not in self.display_entries:
+                continue
+            value = row.get("value")
+            self.display_entries[key].set(f"{value:g}" if value is not None else "未获取")
+            known += value is not None
+            label = "几何量测（部分范围）" if row.get("basis") == "geometry" else "设计/确认值"
+            note = "；".join(str(v) for v in (label if value is not None else "未获取", row.get("scope") if value is not None else "",
+                                              row.get("source"), row.get("reason")) if v)
+            if row.get("design_value") is not None:
+                note += f"；原设计值 {row['design_value']:g}（{row.get('design_source', '')}）"
+            self.field_notes[key].set(note)
+            if key in self.tags:
+                self.tags[key].configure(text="量测" if row.get("basis") == "geometry" else "自动" if value is not None else "未知")
+        special = snapshot.get("special", {})
+        copper = special.get("copper_um", {}).get("value")
+        self.copper_display.set(f"{copper:g}" if isinstance(copper, (int, float)) else "未获取 / 见逐层叠构")
+        self.surface_display.set(special.get("surface_finish", {}).get("value") or "未获取")
+        for key, variable in self.flag_displays.items():
+            value = special.get(key, {}).get("value")
+            variable.set("是" if value is True else "否" if value is False else "未获取")
+        self.count_var.set(f"自动获取 {known} / {len(self.display_entries)} 项；其余已注明未获取原因。\n框内量测只代表本轮列出范围，不替代设计约束或全板证明。")
+
+    def clear_observations(self):
+        self.analysis_snapshot = None
+        for key, variable in self.display_entries.items():
+            variable.set(self.entries[key].get() or "未获取")
+            source = self.sources.get(key, {}).get("source", "")
+            self.field_notes[key].set(source or "执行分析后自动获取；无资料不填默认值")
+        self.copper_display.set(self.copper_um.get() or "未获取")
+        self.surface_display.set(self.surface_finish.get() or "未获取")
+        for key, variable in self.flag_displays.items():
+            variable.set("未获取" if key not in self._confirmed_flags else
+                         "是" if (self.polarity_var.get() if key == "polarity_marked" else self.panelized_var.get()) else "否")
+        self._refresh_counter()
 
     def confirm_all(self) -> None:
         for key, origin in list(self.origins.items()):
@@ -713,9 +766,13 @@ class ParamPanel(ttk.Frame):
             self.origins[key] = "empty"
         self.board_name.set("")
         self.surface_finish.set("")
+        self.clear_observations()
+        for variable in self.flag_displays.values():
+            variable.set("未获取")
         self._render_fields()
         self._refresh_counter()
         self._refresh_stackup()
+
 
     def apply_brd(self, info: dict) -> None:
         """把 BRD 里真实存在的字段填进参数表; 填不了的明确说明原因。"""

@@ -28,7 +28,7 @@ def check_brd_auto(output):
                     patch("src.manufacturing_export._run", side_effect=simulated_nc), \
                     patch("src.manufacturing_export.discover_odb_exporter", return_value=""), \
                     patch("src.ui.dfm_dialog.messagebox.showerror", side_effect=lambda *a, **kw: errors.append(str(a))):
-                dialog = DFMDialog(root, standalone=True)
+                dialog = DFMDialog(root, standalone=True, auto_process_brd=True)
                 dialog.execution_scope.set("仅 PCB")
                 dialog.params.board_type.set(board_type)
                 dialog.editor_path.set(str(editor))

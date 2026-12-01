@@ -12,6 +12,11 @@ def enrich_design(design, payload):
     design = deepcopy(design)
     manual = set(design.get("_manual_fields", []))
     sources = design.setdefault("_sources", {})
+    # Extracted scalar values from an earlier run are not evidence for this one.
+    for key, source in list(sources.items()):
+        if key not in manual and str(source.get("source", "")).startswith("BRD extracta "):
+            design.pop(key, None)
+            sources.pop(key, None)
     if not design.get("_stackup_manual"):
         # A previous successful extraction is not this run's native evidence.
         design["stackup"] = []

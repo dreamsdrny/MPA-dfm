@@ -95,7 +95,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     if request.auto_manufacturing and request.gerber_dir:
         external_request = replace(request, auto_manufacturing=False, auto_gerber=False, odb_path="")
         external = _analyze_external(external_request, design, options, external_options, geometry_only=True)
-        for key in ("items", "issues", "problem_locations", "geometry_coverage", "geometry_requirements", "gerber_errors", "hole_measurements", "gerber_layers", "inspection_evidence", "geometry_scan_stats", "manufacturing_measurements"):
+        for key in ("items", "issues", "problem_locations", "geometry_coverage", "geometry_requirements", "gerber_errors", "hole_measurements", "gerber_layers", "inspection_evidence", "geometry_scan_stats", "manufacturing_measurements", "network_inventories", "observed_measurements"):
             result.setdefault(key, []).extend(external.get(key, []))
         from src.application.source_identity import merge_geometry_sources
         merge_geometry_sources(result, external)
@@ -143,6 +143,10 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     finalize_verdict(result, geometry={"geometry_complete": result.get("geometry_complete", False)})
     from src.application.common import attach_summary
     attach_summary("pcb", result, result.get("input_fingerprints", []))
+    from src.application.parameter_snapshot import attach_parameter_snapshot
+    from src.application.net_locate import attach_network_inventory
+    attach_parameter_snapshot(result, design)
+    attach_network_inventory(result, request.brd_path)
     if result.get("manufacturing_export", {}).get("directory"):
         import json
         path = Path(result["manufacturing_export"]["directory"]) / "analysis.json"

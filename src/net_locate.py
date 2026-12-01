@@ -414,8 +414,9 @@ def _aggregate(names: Sequence[str], items: Sequence[dict],
                 rec["widths"].append(float(item["width_mm"]))
             if item.get("layer"):
                 rec["layers"].add(item["layer"])
-        elif kind == "PIN":
-            rec["pins"] += 1
+        elif kind in ("PIN", "SHAPE"):
+            if kind == "PIN":
+                rec["pins"] += 1
             x, y = item.get("x_mm"), item.get("y_mm")
             w, h = item.get("w_mm"), item.get("h_mm")
             if x is not None and y is not None:
@@ -423,6 +424,8 @@ def _aggregate(names: Sequence[str], items: Sequence[dict],
                 ys = [y - (h or 0) / 2.0, y + (h or 0) / 2.0]
             if item.get("side"):
                 rec["sides"].add(item["side"])
+            if item.get("layer"):
+                rec["layers"].add(item["layer"])
         else:  # VIA 或没有外框的引脚
             rec["vias"] += 1
             xs = [item.get("x_mm")]
@@ -433,10 +436,10 @@ def _aggregate(names: Sequence[str], items: Sequence[dict],
         xs = [v for v in xs if v is not None]
         ys = [v for v in ys if v is not None]
         if xs and ys:
-            rec["x_min"] = xs[0] if rec["x_min"] is None else min(rec["x_min"], *xs)
-            rec["x_max"] = xs[0] if rec["x_max"] is None else max(rec["x_max"], *xs)
-            rec["y_min"] = ys[0] if rec["y_min"] is None else min(rec["y_min"], *ys)
-            rec["y_max"] = ys[0] if rec["y_max"] is None else max(rec["y_max"], *ys)
+            rec["x_min"] = min(xs) if rec["x_min"] is None else min(rec["x_min"], *xs)
+            rec["x_max"] = max(xs) if rec["x_max"] is None else max(rec["x_max"], *xs)
+            rec["y_min"] = min(ys) if rec["y_min"] is None else min(rec["y_min"], *ys)
+            rec["y_max"] = max(ys) if rec["y_max"] is None else max(rec["y_max"], *ys)
 
     pair_map = _pair_names(sorted(by_net))
     for pair in diff_pairs:

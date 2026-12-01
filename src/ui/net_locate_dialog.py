@@ -4,25 +4,26 @@
 ----
 在 Evan_DFM 里按网络名查位置: 选中一个网络, 直接给出
     坐标范围 (X/Y min~max) / 中心 / 外框长宽 / 走线总长 / 线宽 / 层 / 引脚与过孔坐标
-并在画布上画出该网络的走线、引脚、过孔和包络框 (mm, 板左下为原点)。
+并在画布上画出该网络的走线、引脚、过孔和包络框（保留来源坐标原点）。
 
 数据口径
 --------
-网络名来自 .brd 归档 objects/Net.xml; 坐标来自带 NET 列的 SKILL 导出
-(evan_pads.csv / evan_holes.csv / evan_traces.csv)。.brd 内嵌快照没有网络归属,
-所以没有导出文件时窗口只列网络名, 不编造坐标 —— 见 src/net_locate.py。
+网络名及坐标由 PCB 分析自动提取，窗口只消费本轮快照。
+支持 BRD 原生对象/Net.xml、ODB++ EDA/FID、Gerber X2 .N。
+普通 Gerber 无网络属性时明确显示未获取，不猜网络，不扫描邻近 CSV。
 
 本文件只做界面与线程调度, 解析/聚合在 src/net_locate.py。
 """
 import os
-import queue
 import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from src.application import net_locate
 from src.ui.tasks import TaskRunner
-from src.ui.theme import COLORS, Card, apply_theme, fonts
+from src.ui.theme import COLORS, Card, apply_theme, fonts, apply_app_icon
+from src.ui.responsive import FlowBar
+from src.ui.net_viewport import NetViewport
 
 # 走线/引脚配色 (按层名稳定分配)
 _LAYER_COLORS = ("#2563EB", "#DC2626", "#15803D", "#B45309", "#7C3AED",
@@ -54,35 +55,44 @@ def _clear_tree(tree) -> None:
 class NetLocateDialog:
     """按网络名定位坐标/尺寸的子窗口 (非模态, 可一直开着对照)。"""
 
-    def __init__(self, master, brd_path: str = "", out_dir: str = "", files=None):
+    def __init__(self, master, brd_path: str = "", out_dir: str = "", files=None,
+                 inventory=None, inventory_provider=None):
         self.brd_path = brd_path or ""
         self.out_dir = out_dir or (os.path.dirname(os.path.abspath(self.brd_path))
                                    if self.brd_path else os.getcwd())
         self.files = [p for p in (files or []) if p]
+        self.inventory_provider = inventory_provider
+        self.analysis_inventory = inventory
         self.inv = None
         self.nets = []
         self.nets_by_name = {}
         self.filtered = []
         self.selected = None
         self._alive = True
-        self._queue = queue.Queue()
         self._filter_job = None
         self._canvas_job = None
-        self._polling = False
+        self.viewport = NetViewport()
+        self._fullscreen = False
+        self._restore_geometry = None
+        self._restore_state = "normal"
+        self._pan_anchor = None
 
         self.win = tk.Toplevel(master)
         self.win.title("网络定位 - 按网络名查坐标 / 位置 / 外框尺寸 (mm)")
-        self.win.geometry("1260x820")
-        self.win.minsize(1120, 700)
+        screen_w, screen_h = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        width, height = min(1260, screen_w-40), min(820, screen_h-100)
+        self.win.geometry(f"{width}x{height}+{max(0, (screen_w-width)//2)}+{max(0, (screen_h-height)//2-20)}")
+        self.win.minsize(min(900, width), min(600, height))
         self.win.configure(bg=COLORS["bg"])
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self.win.bind("<Destroy>", self._on_destroy, add="+")
         self._fonts = fonts(self.win)
         apply_theme(self.win)
-        try:
-            self.win.transient(master)
-        except tk.TclError:
-            pass
+        apply_app_icon(self.win)
+        # Independent resizable window: transient utility windows cannot always
+        # maximize/enter fullscreen on Windows.
+        self.win.bind("<F11>", self._toggle_fullscreen)
+        self.win.bind("<Escape>", self._exit_fullscreen)
 
         self.status_var = tk.StringVar(value="就绪")
         self.hint_var = tk.StringVar(value="")
@@ -94,14 +104,15 @@ class NetLocateDialog:
         self.count_var = tk.StringVar(value="")
         self._summary_vars = {}
         self._layer_colors = {}
+        self.source_choice = tk.StringVar(value="")
+        self.source_inventories = {}
+        self.zoom_text = tk.StringVar(value="100%")
+        self.selection_text = tk.StringVar(value="请选择网络；图形保留原始毫米坐标")
 
         self._build()
         self.tasks = TaskRunner(self.win)
         self._load_revision = 0
-        if self.brd_path:
-            self._start_load()
-        else:
-            self.status_var.set("没有 BRD 文件: 请先在 Evan_DFM 里导入 .brd")
+        self._start_load()
 
     # ------------------------------------------------------------ 组装
     def _build(self):
@@ -110,50 +121,61 @@ class NetLocateDialog:
         ttk.Label(self.win, textvariable=self.status_var, style="Status.TLabel",
                   anchor=tk.W).pack(fill=tk.X, side=tk.BOTTOM)
 
-        body = ttk.Frame(self.win, style="TFrame", padding=(16, 12, 16, 10))
-        body.pack(fill=tk.BOTH, expand=True)
-        body.columnconfigure(0, weight=0, minsize=580)
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
-
-        left = Card(body, "网络清单", "网络名来自 .brd；坐标需要带 NET 的 SKILL 导出")
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        right = Card(body, "选中网络", "坐标 / 位置 / 长宽 (mm) · 下方为图形预览")
-        right.grid(row=0, column=1, sticky="nsew")
+        self.panes = tk.PanedWindow(self.win, orient=tk.HORIZONTAL, sashwidth=8,
+                                   bg=COLORS["border"], bd=0, opaqueresize=False)
+        self.panes.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
+        left = Card(self.panes, "网络清单", padding=10)
+        right = Card(self.panes, "选中网络", padding=10)
+        self.panes.add(left, minsize=280, width=440, stretch="never")
+        self.panes.add(right, minsize=380, stretch="always")
+        self.left_panel, self.right_panel = left, right
 
         self._build_filter(left.content)
         self._build_net_list(left.content)
-        self._build_summary(right.content)
-        self._build_items(right.content)
-        self._build_canvas(right.content)
+        self.selection_label = ttk.Label(right.content, textvariable=self.selection_text,
+                                         style="Value.TLabel", wraplength=500, justify=tk.LEFT)
+        self.selection_label.pack(fill=tk.X, pady=(0, 8))
+        right.content.bind("<Configure>", lambda event: self.selection_label.configure(
+            wraplength=max(160, event.width-20)), add="+")
+        self.detail_tabs = ttk.Notebook(right.content)
+        self.detail_tabs.pack(fill=tk.BOTH, expand=True)
+        self.preview_tab = ttk.Frame(self.detail_tabs, padding=6, style="Card.TFrame")
+        self.coordinates_tab = ttk.Frame(self.detail_tabs, padding=6, style="Card.TFrame")
+        self.summary_tab = ttk.Frame(self.detail_tabs, padding=6, style="Card.TFrame")
+        for page, title in ((self.preview_tab, "图形预览"), (self.coordinates_tab, "逐项坐标"),
+                            (self.summary_tab, "网络详情")):
+            self.detail_tabs.add(page, text=title)
+        self._build_summary(self.summary_tab)
+        self._build_items(self.coordinates_tab)
+        self._build_canvas(self.preview_tab)
 
     def _build_header(self):
-        hdr = tk.Frame(self.win, bg=COLORS["header"], height=62)
+        hdr = tk.Frame(self.win, bg=COLORS["header"])
         hdr.pack(fill=tk.X)
-        hdr.pack_propagate(False)
 
         box = tk.Frame(hdr, bg=COLORS["header"])
-        box.pack(side=tk.LEFT, padx=20, pady=9)
+        box.pack(fill=tk.X, padx=16, pady=9)
         tk.Label(box, text="网络定位", bg=COLORS["header"],
                  fg=COLORS["header_text"], font=self._fonts["title"]).pack(anchor=tk.W)
-        tk.Label(box, text="按网络名查坐标 / 位置 / 外框长宽 (mm) · 数据来自 .brd 网络名 + SKILL 导出",
+        subtitle = tk.Label(box, text="按网络名查坐标 / 位置 / 外框长宽 (mm) · 使用本轮分析快照，无需手工导出",
                  bg=COLORS["header"], fg=COLORS["header_muted"],
-                 font=self._fonts["subtitle"]).pack(anchor=tk.W, pady=(2, 0))
+                 font=self._fonts["subtitle"], anchor="w", justify="left", wraplength=680)
+        subtitle.pack(anchor=tk.W, pady=(2, 0))
+        box.bind("<Configure>", lambda event: subtitle.configure(wraplength=max(200, event.width-10)))
 
-        btns = tk.Frame(hdr, bg=COLORS["header"])
-        btns.pack(side=tk.RIGHT, padx=20)
-        ttk.Button(btns, text="导入坐标文件", style="Secondary.TButton",
-                   command=self._add_files).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(btns, text="生成 SKILL 脚本", style="Secondary.TButton",
-                   command=self._gen_skill).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(btns, text="刷新", style="Secondary.TButton",
-                   command=self._start_load).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(btns, text="关闭", style="Secondary.TButton",
-                   command=self._close).pack(side=tk.LEFT)
+        actions = FlowBar(self.win, padding=(10, 3))
+        actions.pack(fill=tk.X)
+        self.fullscreen_button = actions.add(ttk.Button(actions, text="全屏 (F11)", command=self._toggle_fullscreen))
+        actions.add(ttk.Button(actions, text="刷新快照", command=self._start_load))
+        actions.add(ttk.Button(actions, text="数据来源", command=self._show_sources))
+        actions.add(ttk.Button(actions, text="关闭", command=self._close))
 
     def _build_filter(self, parent):
         box = ttk.Frame(parent, style="Card.TFrame")
         box.pack(fill=tk.X, pady=(0, 8))
+        self.source_combo = ttk.Combobox(box, textvariable=self.source_choice, state="readonly")
+        self.source_combo.pack(fill=tk.X, pady=(0, 6))
+        self.source_combo.bind("<<ComboboxSelected>>", self._source_selected)
 
         line1 = ttk.Frame(box, style="Card.TFrame")
         line1.pack(fill=tk.X)
@@ -163,30 +185,26 @@ class NetLocateDialog:
         entry.bind("<KeyRelease>", self._on_filter_key)
         entry.bind("<Return>", lambda e: self._apply_filter())
 
-        line2 = ttk.Frame(box, style="Card.TFrame")
+        line2 = FlowBar(box, style="Card.TFrame")
         line2.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(line2, text="MIPI/MIPN", style="Ghost.TButton",
-                   command=lambda: self._quick_filter("MIP")).pack(side=tk.LEFT)
-        ttk.Checkbutton(line2, text="只看差分对", variable=self.diff_only,
-                        style="Card.TCheckbutton",
-                        command=self._apply_filter).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Checkbutton(line2, text="只看有坐标", variable=self.only_geom,
-                        style="Card.TCheckbutton",
-                        command=self._apply_filter).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(line2, text="重置", style="Ghost.TButton",
-                   command=self._reset_filter).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(line2, text="数据来源", style="Ghost.TButton",
-                   command=self._show_sources).pack(side=tk.RIGHT)
-        ttk.Label(box, text="支持 * ? 通配, 如 MIPI* / *D0*；网络名逐个匹配, 不区分大小写",
-                  style="CardHint.TLabel", wraplength=520, justify=tk.LEFT).pack(
-            anchor=tk.W, pady=(4, 0))
+        line2.add(ttk.Button(line2, text="MIPI/MIPN", style="Ghost.TButton",
+                   command=lambda: self._quick_filter("MIP")))
+        line2.add(ttk.Checkbutton(line2, text="只看差分对", variable=self.diff_only,
+                         style="Card.TCheckbutton",
+                         command=self._apply_filter))
+        line2.add(ttk.Checkbutton(line2, text="只看有坐标", variable=self.only_geom,
+                         style="Card.TCheckbutton",
+                         command=self._apply_filter))
+        line2.add(ttk.Button(line2, text="重置", style="Ghost.TButton", command=self._reset_filter))
 
     def _build_net_list(self, parent):
         head = ttk.Frame(parent, style="Card.TFrame")
         head.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(head, textvariable=self.count_var, style="CardHint.TLabel").pack(side=tk.LEFT)
-        ttk.Label(head, textvariable=self.hint_var, style="CardHint.TLabel",
-                  wraplength=520, justify=tk.LEFT).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(head, textvariable=self.count_var, style="CardHint.TLabel").pack(anchor=tk.W)
+        hint = ttk.Label(head, textvariable=self.hint_var, style="CardHint.TLabel",
+                         wraplength=380, justify=tk.LEFT)
+        hint.pack(fill=tk.X)
+        head.bind("<Configure>", lambda event: hint.configure(wraplength=max(120, event.width-12)))
 
         frame = ttk.Frame(parent, style="Card.TFrame")
         frame.pack(fill=tk.BOTH, expand=True)
@@ -206,15 +224,30 @@ class NetLocateDialog:
             self.tree.heading(cid, text=head_text)
             self.tree.column(cid, width=width, minwidth=minwidth, anchor=anchor)
         vsb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
+        hsb = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
         self.tree.tag_configure("nogeom", foreground=COLORS["faint"])
         self.tree.tag_configure("diff", foreground=COLORS["primary_dark"])
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda e: self._select_preview_tab())
+        self.tree.bind("<Configure>", self._resize_net_columns)
+
+    def _resize_net_columns(self, event):
+        # Keep counts visible at ordinary widths; long names retain horizontal
+        # scrolling instead of forcing the whole window beyond the display.
+        minimum = {"name": 100, "class": 64, "pins": 38, "vias": 38, "traces": 38, "length": 65}
+        available = max(event.width-4, sum(minimum.values()))
+        spare = available-sum(minimum.values())
+        for key, width in minimum.items():
+            width += spare if key == "name" else 0
+            self.tree.column(key, width=width, minwidth=minimum[key], stretch=False)
 
     def _build_summary(self, parent):
+        from src.ui.responsive import scroll_workbench
+        parent = scroll_workbench(parent, minimum=300)
         grid = ttk.Frame(parent, style="Card.TFrame")
         grid.pack(fill=tk.X, pady=(0, 4))
         fields = (
@@ -224,16 +257,18 @@ class NetLocateDialog:
             ("width", "线宽"), ("counts", "引脚/孔/线"), ("source", "来源"),
         )
         for idx, (key, label) in enumerate(fields):
-            row, col = divmod(idx, 3)
+            row, col = idx, 0
             cell = ttk.Frame(grid, style="Card.TFrame")
             cell.grid(row=row, column=col, sticky="we", padx=(0, 10), pady=(0, 3))
             ttk.Label(cell, text=label + ":", style="FieldLabel.TLabel").pack(side=tk.LEFT)
             var = tk.StringVar(value="—")
-            ttk.Label(cell, textvariable=var, style="Value.TLabel", anchor=tk.W).pack(
-                side=tk.LEFT, padx=(5, 0))
+            value_label = ttk.Label(cell, textvariable=var, style="Value.TLabel", anchor=tk.W,
+                                    justify=tk.LEFT, wraplength=380)
+            value_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+            cell.bind("<Configure>", lambda event, label=value_label: label.configure(
+                wraplength=max(100, event.width-120)))
             self._summary_vars[key] = var
-        for col in range(3):
-            grid.columnconfigure(col, weight=1)
+        grid.columnconfigure(0, weight=1)
 
     def _build_items(self, parent):
         bar = ttk.Frame(parent, style="Card.TFrame")
@@ -243,7 +278,7 @@ class NetLocateDialog:
                    command=self._export_csv).pack(side=tk.RIGHT)
 
         frame = ttk.Frame(parent, style="Card.TFrame")
-        frame.pack(fill=tk.X)
+        frame.pack(fill=tk.BOTH, expand=True)
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         cols = (
@@ -270,70 +305,64 @@ class NetLocateDialog:
         hsb.grid(row=1, column=0, sticky="we")
 
     def _build_canvas(self, parent):
-        bar = ttk.Frame(parent, style="Card.TFrame")
+        bar = FlowBar(parent, style="Card.TFrame")
         bar.pack(fill=tk.X, pady=(6, 4))
-        ttk.Label(bar, text="图形预览", style="CardTitle.TLabel").pack(side=tk.LEFT)
-        ttk.Checkbutton(bar, text="显示板框", variable=self.show_outline,
-                        style="Card.TCheckbutton",
-                        command=self._redraw_canvas).pack(side=tk.LEFT, padx=(12, 0))
-        ttk.Checkbutton(bar, text="整板视野", variable=self.fit_board,
-                        style="Card.TCheckbutton",
-                        command=self._redraw_canvas).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Label(bar, text="单位 mm, Y 向上", style="CardHint.TLabel").pack(
-            side=tk.RIGHT, pady=(2, 0))
+        self.zoom_in_button = bar.add(ttk.Button(bar, text="放大 +", command=lambda: self._zoom(1.25)))
+        self.zoom_out_button = bar.add(ttk.Button(bar, text="缩小 −", command=lambda: self._zoom(.8)))
+        self.fit_button = bar.add(ttk.Button(bar, text="适应视图", command=self._fit_view))
+        bar.add(ttk.Label(bar, textvariable=self.zoom_text))
+        bar.add(ttk.Checkbutton(bar, text="显示板框", variable=self.show_outline,
+                         style="Card.TCheckbutton",
+                         command=self._redraw_canvas))
+        bar.add(ttk.Checkbutton(bar, text="整板视野", variable=self.fit_board,
+                         style="Card.TCheckbutton",
+                         command=self._fit_view))
+        ttk.Label(parent, text="滚轮缩放 · 左键拖动平移 · 双击适应视图 · F11 全屏 / Esc 退出 · 单位 mm，Y 向上",
+                  style="CardHint.TLabel", wraplength=500).pack(fill=tk.X, pady=(0, 4))
         self.canvas = tk.Canvas(parent, bg="#FFFFFF", highlightthickness=1,
                                 highlightbackground=COLORS["border"], bd=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.canvas.bind("<MouseWheel>", self._wheel_zoom)
+        self.canvas.bind("<ButtonPress-1>", self._pan_start)
+        self.canvas.bind("<B1-Motion>", self._pan_move)
+        self.canvas.bind("<ButtonRelease-1>", lambda _event: setattr(self, "_pan_anchor", None))
+        self.canvas.bind("<Double-1>", self._fit_view)
 
     # ------------------------------------------------------------ 读取
     def _start_load(self):
-        if not self.brd_path:
-            return
-        self.status_var.set("正在读取 .brd 网络与坐标 ...")
-        self.hint_var.set("")
+        inv = self.inventory_provider() if self.inventory_provider else self.analysis_inventory
+        self.accept_inventory(inv)
+
+    def accept_inventory(self, inv):
+        self.analysis_inventory = inv
+        self._clear_detail()
         _clear_tree(self.tree)
-        _clear_tree(self.items_tree)
-        self.count_var.set("")
-        self._load_revision += 1
-        revision, brd, files = self._load_revision, self.brd_path, tuple(self.files)
-        def done(inv):
-            if revision == self._load_revision and brd == self.brd_path and files == tuple(self.files):
-                self._loaded(inv)
-        self.tasks.submit("net-import", lambda: net_locate.load_net_inventory(brd, files=files), done, self._failed)
-
-    def _load_worker(self, brd_path, files):
-        try:
-            inv = net_locate.load_net_inventory(brd_path, files=files)
-            self._queue.put(("ok", inv))
-        except Exception as exc:  # noqa: BLE001  解析失败要在界面上说清楚
-            self._queue.put(("err", exc))
-
-    def _start_poll(self):
-        if not self._alive or self._polling:
+        self.inv = inv
+        self.nets = []
+        self.nets_by_name = {}
+        self.source_inventories = {}
+        if inv is None:
+            self.source_choice.set("")
+            self.source_combo.configure(values=())
+            self.count_var.set("本轮尚无网络快照")
+            self.status_var.set("请执行 PCB 分析；完成后自动显示网络名和可用坐标")
+            self.hint_var.set("输入变化或重新分析时旧网络数据自动清除")
             return
-        self._polling = True
-        try:
-            self.win.after(120, self._poll)
-        except tk.TclError:
-            self._polling = False
+        alternatives = inv.get("alternatives") or [inv]
+        for index, candidate in enumerate(alternatives, 1):
+            label = f"{index}. {candidate.get('name_source') or '未取得网络'}"
+            self.source_inventories[label] = candidate
+        self.source_combo.configure(values=tuple(self.source_inventories))
+        self.source_choice.set(next((key for key, value in self.source_inventories.items()
+                                     if value.get("name_source") == inv.get("name_source")), ""))
+        self._loaded(inv)
 
-    def _poll(self):
-        if not self._alive:
-            return
-        try:
-            while True:
-                kind, payload = self._queue.get_nowait()
-                if kind == "ok":
-                    self._loaded(payload)
-                else:
-                    self._failed(payload)
-        except queue.Empty:
-            pass
-        except Exception:  # noqa: BLE001  窗口已关闭
-            return
-        self._polling = False
-        self._start_poll()
+    def _source_selected(self, _event=None):
+        candidate = self.source_inventories.get(self.source_choice.get())
+        if candidate is not None:
+            self._clear_detail()
+            self._loaded(candidate)
 
     def _loaded(self, inv):
         self.inv = inv
@@ -343,9 +372,9 @@ class NetLocateDialog:
 
         geo = inv.get("geometry_net_count") or 0
         sources = inv.get("sources") or []
-        text = f"网络 {len(self.nets)} 个 · 有坐标 {geo} 个 · 坐标文件 {len(sources)} 个"
+        text = f"网络 {len(self.nets)} 个 · 有坐标 {geo} 个 · 本轮来源 {len(sources)} 个"
         if not inv.get("has_geometry"):
-            text += " · 缺坐标: 需要带 NET 的 SKILL 导出"
+            text += " · 无明确网络坐标；详见来源提示，不猜测网络归属"
         self.status_var.set(text)
         warnings = inv.get("warnings") or []
         if warnings:
@@ -426,7 +455,7 @@ class NetLocateDialog:
         self.tree.insert("", tk.END, iid=net["name"], tags=tuple(tags), values=(
             net["name"], net.get("class") or "—",
             net.get("pins", 0), net.get("vias", 0), net.get("traces", 0),
-            _fmt(net.get("trace_length_mm"), 2),
+            _fmt(net.get("trace_length_mm"), 2) if net.get("traces") else "未获取",
         ))
 
     # ------------------------------------------------------------ 选中
@@ -439,10 +468,14 @@ class NetLocateDialog:
 
     def _select_preview_tab(self):
         if self.selected:
-            self._render_detail()
+            self.detail_tabs.select(self.preview_tab)
+            self._fit_view()
 
     def _clear_detail(self):
         self.selected = None
+        self.viewport.reset()
+        self.zoom_text.set("100%")
+        self.selection_text.set("请选择网络；图形保留来源坐标原点")
         for var in self._summary_vars.values():
             var.set("—")
         _clear_tree(self.items_tree)
@@ -472,6 +505,8 @@ class NetLocateDialog:
         self._summary_vars["center"].set(
             f"({_fmt(center.get('x'))}, {_fmt(center.get('y'))})" if center else "—")
         self._summary_vars["length"].set(_fmt(net.get("trace_length_mm")))
+        if not net.get("traces"):
+            self._summary_vars["length"].set("未获取")
         if net.get("width_min_mm") is not None:
             self._summary_vars["width"].set(
                 f"{_fmt(net['width_min_mm'], 3)} ~ {_fmt(net['width_max_mm'], 3)}")
@@ -481,6 +516,9 @@ class NetLocateDialog:
             f"{net.get('pins', 0)} / {net.get('vias', 0)} / {net.get('traces', 0)}")
         sources = (self.inv or {}).get("sources") or []
         self._summary_vars["source"].set(f"{len(sources)} 个文件")
+        self.selection_text.set(f"{net['name']}  ·  外框 {self._summary_vars['size'].get()} mm  ·  中心 {self._summary_vars['center'].get()}")
+        self.viewport.reset()
+        self.zoom_text.set("100%")
 
         _clear_tree(self.items_tree)
         items = net.get("items") or []
@@ -497,7 +535,7 @@ class NetLocateDialog:
                 if item.get("pin"):
                     ref = f"{ref}.{item['pin']}" if ref else str(item["pin"])
                 self.items_tree.insert("", tk.END, values=(
-                    "引脚" if kind == "PIN" else "过孔",
+                    "引脚" if kind == "PIN" else "铜图元" if kind == "SHAPE" else "过孔",
                     item.get("layer") or item.get("side") or "—",
                     _fmt(item.get("x_mm")), _fmt(item.get("y_mm")),
                     _fmt(item.get("w_mm")), _fmt(item.get("h_mm")), "",
@@ -510,13 +548,67 @@ class NetLocateDialog:
         self._redraw_canvas()
 
     # ------------------------------------------------------------ 画布
+    def _toggle_fullscreen(self, _event=None):
+        if self._fullscreen:
+            return self._exit_fullscreen()
+        self._restore_geometry = self.win.geometry()
+        self._restore_state = self.win.state()
+        self.win.attributes("-fullscreen", True)
+        self._fullscreen = True
+        self.fullscreen_button.configure(text="退出全屏 (Esc)")
+        return "break"
+
+    def _exit_fullscreen(self, _event=None):
+        if self._fullscreen:
+            self.win.attributes("-fullscreen", False)
+            self.win.state("normal")
+            if self._restore_geometry:
+                self.win.geometry(self._restore_geometry)
+            if self._restore_state == "zoomed":
+                self.win.state("zoomed")
+            self._fullscreen = False
+            self.fullscreen_button.configure(text="全屏 (F11)")
+        return "break"
+
+    def _fit_view(self, _event=None):
+        self.viewport.reset()
+        self.zoom_text.set("100%")
+        self._redraw_canvas()
+        return "break"
+
+    def _zoom(self, factor, anchor=None):
+        self.viewport.zoom_by(factor, anchor)
+        self.zoom_text.set(f"{self.viewport.zoom*100:.0f}%")
+        self._redraw_canvas()
+        return "break"
+
+    def _wheel_zoom(self, event):
+        return self._zoom(1.25 if event.delta > 0 else .8, (event.x, event.y))
+
+    def _pan_start(self, event):
+        self.canvas.focus_set()
+        self._pan_anchor = (event.x, event.y)
+
+    def _pan_move(self, event):
+        if self._pan_anchor is not None:
+            x, y = self._pan_anchor
+            self.viewport.pan_by(event.x-x, event.y-y)
+            self._pan_anchor = (event.x, event.y)
+            self._schedule_canvas()
+
+    def _schedule_canvas(self):
+        if self._canvas_job is None:
+            self._canvas_job = self.win.after(25, self._redraw_canvas)
+
     def _on_canvas_resize(self, _event=None):
         if self._canvas_job is not None:
             try:
                 self.win.after_cancel(self._canvas_job)
             except tk.TclError:
                 pass
-        self._canvas_job = self.win.after(120, self._redraw_canvas)
+        # Resize must use the final widget size before its next paint. A delayed
+        # 120ms draw left old scale/content clipped in the newly sized canvas.
+        self._canvas_job = self.win.after_idle(self._redraw_canvas)
 
     def _layer_color(self, layer: str) -> str:
         if layer not in self._layer_colors:
@@ -525,6 +617,8 @@ class NetLocateDialog:
         return self._layer_colors[layer]
 
     def _redraw_canvas(self):
+        if self._canvas_job is not None:
+            self.win.after_cancel(self._canvas_job)
         self._canvas_job = None
         canvas = getattr(self, "canvas", None)
         if canvas is None:
@@ -538,16 +632,13 @@ class NetLocateDialog:
         bbox = net.get("bbox")
         if not bbox:
             canvas.create_text(16, 16, anchor=tk.NW,
-                               text=f"网络 {net['name']} 没有带 NET 的坐标数据\n"
-                                    "需要 SKILL 导出 evan_pads.csv / evan_holes.csv / "
-                                    "evan_traces.csv",
+                                text=f"网络 {net['name']} 没有带 NET 的坐标数据\n"
+                                     "本轮原生提取/ODB++/Gerber X2 未提供明确网络坐标；不会猜测位置",
                                fill=COLORS["warn"], font=self._fonts["ui"], width=520)
             return
 
         width = max(canvas.winfo_width(), 200)
         height = max(canvas.winfo_height(), 160)
-        margin = 34
-
         board = (self.inv or {}).get("board") or {}
         outline = (board.get("outline") or []) if self.show_outline.get() else []
         wx0, wy0, wx1, wy1 = bbox["x_min"], bbox["y_min"], bbox["x_max"], bbox["y_max"]
@@ -558,24 +649,14 @@ class NetLocateDialog:
             if xs and ys:
                 wx0, wx1 = min(wx0, min(xs)), max(wx1, max(xs))
                 wy0, wy1 = min(wy0, min(ys)), max(wy1, max(ys))
-        # 单点网络 (宽或高为 0) 也要有可看的窗口
-        span_x = max(wx1 - wx0, 0.2)
-        span_y = max(wy1 - wy0, 0.2)
-        pad_x = span_x * 0.08
-        pad_y = span_y * 0.08
-        wx0, wx1 = wx0 - pad_x, wx1 + pad_x
-        wy0, wy1 = wy0 - pad_y, wy1 + pad_y
-        span_x = wx1 - wx0
-        span_y = wy1 - wy0
-        scale = min((width - 2 * margin) / span_x, (height - 2 * margin) / span_y)
-        if scale <= 0:
-            return
+        self.viewport.configure((wx0, wy0, wx1, wy1), width, height)
+        scale = self.viewport.scale
 
         def sx(x):
-            return margin + (x - wx0) * scale
+            return self.viewport.screen(x, 0)[0]
 
         def sy(y):
-            return height - margin - (y - wy0) * scale
+            return self.viewport.screen(0, y)[1]
 
         if outline:
             for line in outline:
@@ -593,14 +674,20 @@ class NetLocateDialog:
                 if None in (x1, y1, x2, y2):
                     continue
                 thick = max(1, (item.get("width_mm") or 0.1) * scale)
+                if (max(sx(x1), sx(x2))+thick < 0 or min(sx(x1), sx(x2))-thick > width or
+                        max(sy(y1), sy(y2))+thick < 0 or min(sy(y1), sy(y2))-thick > height):
+                    continue
                 canvas.create_line(sx(x1), sy(y1), sx(x2), sy(y2),
                                    fill=self._layer_color(item.get("layer") or "—"),
                                    width=thick, capstyle="round")
-            elif kind in ("PIN", "VIA"):
+            elif kind in ("PIN", "VIA", "SHAPE"):
                 x, y = item.get("x_mm"), item.get("y_mm")
                 if x is None or y is None:
                     continue
-                if kind == "PIN":
+                size = max((item.get("w_mm") or .2)*scale, (item.get("h_mm") or .2)*scale, 8)
+                if sx(x)+size < 0 or sx(x)-size > width or sy(y)+size < 0 or sy(y)-size > height:
+                    continue
+                if kind in ("PIN", "SHAPE"):
                     w = max((item.get("w_mm") or 0.2) * scale, 3)
                     h = max((item.get("h_mm") or 0.2) * scale, 3)
                     canvas.create_rectangle(sx(x) - w / 2, sy(y) - h / 2,
@@ -613,18 +700,22 @@ class NetLocateDialog:
 
         canvas.create_rectangle(sx(bbox["x_min"]), sy(bbox["y_max"]),
                                 sx(bbox["x_max"]), sy(bbox["y_min"]),
-                                outline=COLORS["primary"], dash=(5, 3), width=1.4)
+                                outline=COLORS["primary"], dash=(5, 3), width=1.4, tags=("net-bounds",))
         cx = (bbox["x_min"] + bbox["x_max"]) / 2.0
         cy = (bbox["y_min"] + bbox["y_max"]) / 2.0
         canvas.create_line(sx(cx) - 6, sy(cy), sx(cx) + 6, sy(cy), fill=COLORS["primary"])
         canvas.create_line(sx(cx), sy(cy) - 6, sx(cx), sy(cy) + 6, fill=COLORS["primary"])
 
-        canvas.create_text(10, 8, anchor=tk.NW,
+        canvas.create_rectangle(0, 0, width, 30, fill="white", outline="")
+        canvas.create_text(10, 8, anchor=tk.NW, width=max(100, width-20),
                            text=f"{net['name']}  外框 {_fmt(bbox['w_mm'])} × "
                                 f"{_fmt(bbox['h_mm'])} mm  中心 ({_fmt(cx)}, {_fmt(cy)})",
                            fill=COLORS["text"], font=self._fonts["ui_bold"])
+        vx0, vy1 = self.viewport.world(0, 0)
+        vx1, vy0 = self.viewport.world(width, height)
+        canvas.create_rectangle(0, height-26, width, height, fill="white", outline="")
         canvas.create_text(10, height - 8, anchor=tk.SW,
-                           text=f"X {_fmt(wx0)}~{_fmt(wx1)}  Y {_fmt(wy0)}~{_fmt(wy1)} mm"
+                           text=f"X {_fmt(vx0)}~{_fmt(vx1)}  Y {_fmt(vy0)}~{_fmt(vy1)} mm"
                                 f"   (1 px ≈ {1.0 / scale:.3g} mm)",
                            fill=COLORS["muted"], font=self._fonts["small"])
 
@@ -654,44 +745,6 @@ class NetLocateDialog:
         messagebox.showinfo("数据来源", "\n".join(lines), parent=self.win)
 
     # ------------------------------------------------------------ 动作
-    def _add_files(self):
-        paths = filedialog.askopenfilenames(
-            title="选择带网络坐标的导出文件 (evan_pads / evan_holes / evan_traces)",
-            filetypes=[("CSV 导出", "*.csv"), ("所有文件", "*.*")], parent=self.win)
-        if not paths:
-            return
-        for path in paths:
-            if path not in self.files:
-                self.files.append(path)
-        self._start_load()
-
-    def _gen_skill(self):
-        from src.application.cad_tools import write_bundle
-
-        target = os.path.join(self.out_dir, "allegro_bridge")
-        try:
-            paths = write_bundle(target)
-        except OSError as exc:
-            messagebox.showerror("生成失败", f"写脚本失败: {exc}", parent=self.win)
-            return
-        il = paths["il"].replace("\\", "/")
-        out = os.path.abspath(target).replace("\\", "/")
-        cmds = f'skill load("{il}")\nevan_pick_all("{out}")'
-        try:
-            self.win.clipboard_clear()
-            self.win.clipboard_append(cmds)
-        except tk.TclError:
-            pass
-        messagebox.showinfo(
-            "SKILL 脚本已生成",
-            "脚本目录:\n" + target + "\n\n"
-            "在 PCB Editor 命令窗口执行 (命令已复制到剪贴板):\n"
-            f'  skill load("{il}")\n'
-            f'  evan_pick_all("{out}")\n\n'
-            "跑完回到本窗口点「刷新」: 导出的 NET 列会带出每个引脚/过孔/走线的网络,\n"
-            "才能按网络名定位坐标。",
-            parent=self.win)
-
     def _export_csv(self):
         net = self.selected
         if not net:
@@ -713,6 +766,11 @@ class NetLocateDialog:
         if event is not None and event.widget is not self.win:
             return
         self._alive = False
+        for name in ("_filter_job", "_canvas_job"):
+            job = getattr(self, name, None)
+            if job is not None:
+                self.win.after_cancel(job)
+                setattr(self, name, None)
 
     def _close(self):
         self._alive = False
@@ -722,12 +780,15 @@ class NetLocateDialog:
             pass
 
 
-def open_net_locate(master, brd_path: str = "", out_dir: str = "", files=None):
+def open_net_locate(master, brd_path: str = "", out_dir: str = "", files=None,
+                    inventory=None, inventory_provider=None):
     """从 Evan_DFM 打开网络定位窗口; 窗口保持非模态, 便于和主界面来回对照。"""
     old = getattr(master, "_net_locate_dialog", None)
     if old is not None and getattr(old, "_alive", False):
         same = os.path.abspath(old.brd_path or "") == os.path.abspath(brd_path or "")
         if same:
+            old.inventory_provider = inventory_provider
+            old.accept_inventory(inventory)
             try:
                 old.win.deiconify()
                 old.win.lift()
@@ -736,7 +797,8 @@ def open_net_locate(master, brd_path: str = "", out_dir: str = "", files=None):
                 pass
             return old
         old._close()
-    dialog = NetLocateDialog(master, brd_path=brd_path, out_dir=out_dir, files=files)
+    dialog = NetLocateDialog(master, brd_path=brd_path, out_dir=out_dir, files=files,
+                             inventory=inventory, inventory_provider=inventory_provider)
     try:
         master._net_locate_dialog = dialog
     except Exception:  # noqa: BLE001

@@ -38,7 +38,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
     免得拿假数据算出 PASS。
     """
 
-    def __init__(self, master, brd_path: str = "", standalone: bool = False, *, auto_process_brd=True):
+    def __init__(self, master, brd_path: str = "", standalone: bool = False, *, auto_process_brd=False):
         self.auto_process_brd = bool(auto_process_brd)
         self._brd_auto_job = None
         from src.ui.prefs import load_prefs
@@ -159,7 +159,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
             self.params._set_brd_status("正在读取 BRD ...")
             self._load_from_brd()
         else:
-            self.params._set_brd_status("BRD 可单独导入并自动导出制造资料；Gerber 可直接分析，无需 Cadence。")
+            self.params._set_brd_status("先导入 BRD / BOM，再点击顶部执行；导入不启动 CAD 导出或完整分析。")
         self._tasks_changed(tuple(self.tasks.pending))
         # Finish initial DPI/reflow geometry before the first background action.
         self.win.update_idletasks()
@@ -591,6 +591,11 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
     def _gerber_state_changed(self):
         if hasattr(self, "smt"):
             if self._gerber_active():
+                if self.gerber_panel.state != "complete":
+                    self.params.clear_observations()
+                    network_window = getattr(self.win, "_net_locate_dialog", None)
+                    if network_window is not None and getattr(network_window, "_alive", False):
+                        network_window.accept_inventory(None)
                 if self.last_result is not self.gerber_panel.last_result:
                     self._clear_analysis_layout()
                     for state in getattr(self,"viewer_models",{}).values():
@@ -603,6 +608,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
                 if self.gerber_panel.state == "running":
                     self._progress_start("gerber")
                 elif self.gerber_panel.state == "complete":
+                    self._apply_analysis_snapshot(self.gerber_panel.last_result)
                     self._progress_stage("gerber_analysis")
                     self._progress_finish("partial" if has_inspection_gaps(self.gerber_panel.last_result)
                                          else "complete")
@@ -790,7 +796,14 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         importing = self._pcb_inputs_busy()
         self.import_gerber_button.configure(state=tk.DISABLED if importing else tk.NORMAL)
         if hasattr(self, "bom_import_button"):
-            self.bom_import_button.configure(state=tk.DISABLED if importing or "smt-analysis" in pending else tk.NORMAL)
+            # BOM parsing is independent of the BRD import worker. Native
+            # analysis still owns an immutable snapshot and blocks replacement.
+            bom_busy = any(key != "brd-import" for key in pending if key in
+                ("smt-bom-import", "pcb-analysis", "smt-analysis", "gerber-analysis", "gerber-import",
+                 "source-odb-import", "source-detect", "gerber-export"))
+            bom_busy = bom_busy or self._brd_auto_job is not None or self._editor_analysis_request is not None
+            for button in (self.bom_import_button, self.smt.bom_button):
+                button.configure(state=tk.DISABLED if bom_busy else tk.NORMAL)
             self.odb_import_button.configure(state=tk.DISABLED if importing else tk.NORMAL)
         gerber_ready = (self.gerber_panel.ready and (self.gerber_panel.source_kind == "odb" or self.pcb_gerber_source.get().strip() == self.gerber_panel.source.get())
                         if gerber_active else False)
@@ -1428,6 +1441,10 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
     def _invalidate_results(self, *_args):
         if self._changing_board:
             return
+        self.params.clear_observations()
+        network_window = getattr(self.win, "_net_locate_dialog", None)
+        if network_window is not None and getattr(network_window, "_alive", False):
+            network_window.accept_inventory(None)
         if hasattr(self, "native_gerber_status"):
             self.native_gerber_status.set("")
         self._input_revision += 1
@@ -1767,15 +1784,12 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         """打开「网络定位」: 按网络名查坐标 / 位置 / 外框长宽。"""
         from src.ui.net_locate_dialog import open_net_locate
 
-        path = self.brd_path.get().strip()
-        if not path:
-            messagebox.showinfo("提示", "请先选择 BRD 文件", parent=self.win)
-            return
-        if not os.path.exists(path):
-            messagebox.showerror("提示", f"文件不存在:\n{path}", parent=self.win)
-            return
-        out_dir = os.path.join(os.path.dirname(os.path.abspath(path)), "定位清单")
-        open_net_locate(self.win, brd_path=path, out_dir=out_dir)
+        result = self.gerber_panel.last_result if self._gerber_active() else self.last_result
+        path = self.brd_path.get().strip() if not self._gerber_active() else ""
+        open_net_locate(self.win, brd_path=path, out_dir=self._pcb_output_dir(),
+                        inventory=(result or {}).get("net_inventory"),
+                        inventory_provider=lambda: ((self.gerber_panel.last_result if self._gerber_active()
+                                                     else self.last_result) or {}).get("net_inventory"))
 
     def _browse_brd(self):
         if self._pcb_inputs_busy():
@@ -1871,12 +1885,15 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
                         self._loaded_path = path
                         self._loaded_signature = payload["_import_signature"]
                         self._brd_error = ""
-                        self.result_var.set("BRD 已导入，确认逐层叠构和板厂能力后执行分析")
-                        self.status_var.set("BRD 已导入，确认逐层叠构和板厂能力后执行分析")
+                        self.result_var.set("BRD 已导入；可继续导入 BOM，资料齐备后点击顶部执行")
+                        self.status_var.set("BRD 基础读取完成；尚未分析，可继续导入 BOM")
                         self.gerber_panel.show_layers([dict(name=name, role="BRD 铜层", objects="", bounds_mm=[])
                                                       for name in payload.get("layers", [])])
                         self.results.show_components([], "未获取器件坐标；后台提取后更新，不打开 Editor")
-                        self._queue_brd_auto(token)
+                        if self.auto_process_brd:
+                            self._queue_brd_auto(token)
+                        else:
+                            self.brd_auto_status.set("BRD 已读取；请继续导入 BOM（可选），然后点击顶部执行。尚未启动原生提取或制造导出。")
                 else:
                     self._clear_imported_board(f"读取 BRD 失败: {payload}")
                 self._tasks_changed(tuple(self.tasks.pending))
@@ -2017,8 +2034,15 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         smt_revision=self.smt._revision
 
         stage_queue = self._manufacturing_stage_queue
+        geometry_deferred = bool((self.brd_info or {}).get("geometry_deferred"))
         def compute():
-            return run_brd_pipeline(request, smt_snapshot=smt_snapshot if overall else None,
+            actual_request = request
+            if geometry_deferred:
+                from dataclasses import replace
+                from src.application.board_inputs import prepare_deferred_geometry
+                stage_queue.put((revision, "snapshot"))
+                actual_request = replace(request, design=prepare_deferred_geometry(request.brd_path, request.design))
+            return run_brd_pipeline(actual_request, smt_snapshot=smt_snapshot if overall else None,
                 progress=lambda stage: stage_queue.put((revision, stage)),
                 on_extracted=lambda payload: stage_queue.put((revision, ("extracted", payload))))
 
@@ -2066,6 +2090,10 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
                 state["status"].set("正在重新分析 · 旧底图失效")
         self.last_result = None
         self.last_design = {}
+        self.params.clear_observations()
+        network_window = getattr(self.win, "_net_locate_dialog", None)
+        if network_window is not None and getattr(network_window, "_alive", False):
+            network_window.accept_inventory(None)
         if not overall: self.smt.invalidate()
         self.results.clear(clear_components=False)
         self._pcb_state = "running"
@@ -2082,12 +2110,23 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         self.last_design = design
         self._show_native_output(result)
         self.params.show_measurements(result)
+        self._apply_analysis_snapshot(result)
 
         self.results.render_capability(result)
         if not result.get("component_coordinates"):
             self.results.show_components([], "未获取器件坐标；查看后台提取状态/日志，不使用猜测坐标")
         self.gerber_panel.show_layers(result.get("gerber_layers", []))
         self.status_var.set(f"PCB 分析完成 · 不符合 {result['error_count']} · 待复核 {result['warning_count']} · 查看结果与覆盖缺口")
+
+    def _apply_analysis_snapshot(self, result):
+        if not result:
+            return
+        snapshot = result.get("parameter_snapshot")
+        if snapshot:
+            self.params.apply_analysis_snapshot(snapshot)
+        network_window = getattr(self.win, "_net_locate_dialog", None)
+        if network_window is not None and getattr(network_window, "_alive", False):
+            network_window.accept_inventory(result.get("net_inventory"))
 
     def _apply_extracted_data(self, payload):
         if (not payload or self._brd_block_reason()

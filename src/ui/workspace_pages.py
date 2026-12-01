@@ -64,6 +64,8 @@ class WorkspacePages:
         from src.ui.responsive import FlowBar
         bar = FlowBar(self.layout_page, padding=(0, 0, 0, 8))
         bar.pack(fill=tk.X)
+        self.network_locate_button = bar.add(ttk.Button(bar, text="网络定位…", style="Primary.TButton",
+                                                        command=self._open_net_locate))
         self.layout_kind = tk.StringVar(value="Gerber")
         self.layout_source_id = tk.StringVar()
         self.layout_source_choices = {}
