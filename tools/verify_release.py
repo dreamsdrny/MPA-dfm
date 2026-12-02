@@ -89,7 +89,7 @@ def gui_check(exe, folder):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             candidates = visible_windows(process.pid)
-            if any("PCB / SMT" in title for _, title in candidates):
+            if any("PCB / SMT" in title or "PCB/SMT" in title for _, title in candidates):
                 observed = candidates
                 break
             if process.poll() is not None:

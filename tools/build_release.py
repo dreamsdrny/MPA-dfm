@@ -75,6 +75,7 @@ def main():
     parser.add_argument("--days", type=int, default=60)
     parser.add_argument("--name", type=build_name, default="Evan_MPA_DFM", help="EXE文件名（不含.exe）")
     parser.add_argument("--embedded", action="store_true", help="内置签名授权/发行信息，交付仅EXE")
+    parser.add_argument("--qt-only", action="store_true", help="Qt独立入口，不打包Tk或WebEngine")
     args = parser.parse_args()
     requested = Path(args.out).resolve()
     output, admin = unique_output(requested), Path(args.admin).resolve()
@@ -95,6 +96,8 @@ def main():
     staging = admin / ("config-build-" + date.today().isoformat())
     config = prepare_config(staging, key, args.embedded)
     env = dict(os.environ, EVAN_CONFIG_DIR=str(config), EVAN_BUILD_NAME=args.name)
+    if args.qt_only:
+        env["EVAN_QT_ONLY"]="1"
     # Custom display names still get a freshly hash-bound license, never a
     # renamed old EXE paired with an unrelated authorization.
     env.pop("EVAN_BUILD_STAMP", None)
