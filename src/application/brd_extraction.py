@@ -57,4 +57,9 @@ def enrich_design(design, payload):
     design["_native_extraction"] = dict(status=payload["status"], warnings=payload.get("warnings", []), directory=payload["directory"])
     design["_native_objects"] = deepcopy(payload.get("objects", {}))
     design["_native_payload"] = deepcopy(payload)
+    objects=payload.get("objects") or {}
+    if objects.get("board_outline") and objects.get("complete",{}).get("board_outline") and "board_size" not in manual:
+        points=objects["board_outline"]
+        design["board_size"]=[max(p[i] for p in points)-min(p[i] for p in points) for i in (0,1)]
+        sources["board_size"]=dict(source="BRD extracta 唯一已闭合原生板框包络",confidence="high")
     return design

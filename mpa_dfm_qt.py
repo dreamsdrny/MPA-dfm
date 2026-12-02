@@ -1,0 +1,60 @@
+"""Authorized Qt-only desktop entry. Legacy Tk entry remains for compatibility."""
+import sys
+
+
+def main(argv=None):
+    argv=list(sys.argv[1:] if argv is None else argv)
+    import argparse
+    parser=argparse.ArgumentParser(description="MPA-DFM Qt离线制造分析工作台")
+    parser.add_argument("source",nargs="?")
+    parser.add_argument("--kind",choices=("brd","ipc2581","gerber","odb"))
+    parser.add_argument("--step")
+    parser.add_argument("--license")
+    parser.add_argument("--check-qt")
+    parser.add_argument("--check-deployment")
+    args=parser.parse_args(argv)
+    from PySide6.QtWidgets import QApplication,QMessageBox
+    app=QApplication.instance() or QApplication([sys.argv[0]])
+    app.setApplicationName("MPA · PCB/SMT工作台")
+    app.setApplicationDisplayName("MPA · PCB/SMT工作台")
+    from src.bootstrap import prepare_startup
+    try:
+        context=prepare_startup(license_path=args.license,ui_backend="qt")
+    except (OSError,ValueError) as exc:
+        if args.check_qt or args.check_deployment:
+            from src.application.qt_settings import save_diagnostic
+            from pathlib import Path
+            output=Path(args.check_qt or args.check_deployment)
+            output.parent.mkdir(parents=True,exist_ok=True)
+            save_diagnostic(output,dict(valid=False,error=str(exc)))
+            return 1
+        QMessageBox.critical(None,"启动检查失败",str(exc))
+        return 1
+    if args.check_deployment:
+        from pathlib import Path
+        from src.application.qt_settings import save_diagnostic
+        output=Path(args.check_deployment)
+        output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,dict(valid=True,app_id=context.deployment["license"].get("app_id"),
+            starts=context.deployment["license"]["starts"],expires=context.deployment["license"]["expires"],
+            dependencies=context.dependencies,ui_backend="qt"))
+        return 0
+    if args.check_qt:
+        from src.ui.qt_diagnostic import check_qt
+        result=check_qt(args.check_qt,context)
+        return 0 if result["valid"] else 1
+    from src.ui.qt_workbench import QtWorkbench
+    window=QtWorkbench(context)
+    window.show()
+    if args.source:
+        from pathlib import Path
+        path=args.source
+        kind=args.kind or ("brd" if Path(path).suffix.lower()==".brd" else "ipc2581" if Path(path).suffix.lower() in (".xml",".cvg",".ipc") else "gerber")
+        window.load_source(path,kind,args.step)
+    return app.exec()
+
+
+if __name__=="__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+    sys.exit(main())

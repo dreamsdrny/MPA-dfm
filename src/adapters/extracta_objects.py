@@ -123,7 +123,6 @@ def parse_objects(folder, unit, components, copper_layers=()):
             vias[(x, y, base["padstack"], base["start_layer"], base["end_layer"], base["net"])] = obj
         hx, hy = number(row["DRILL_HOLE_X"]), number(row["DRILL_HOLE_Y"])
         if hx is not None and hy is not None and row["DRILL_HOLE_NAME"]:
-            w, h = number(row["DRILL_FIGURE_WIDTH"]), number(row["DRILL_FIGURE_HEIGHT"])
             plated = {"PLATED": True, "NON_PLATED": False, "NON-PLATED": False, "YES": True, "NO": False}.get(row["DRILL_HOLE_PLATING"].upper())
             drill = length_mm(row["DRILL_HOLE_NAME"], unit)
             minor = length_mm(row.get("DRILL_HOLE_NAME2", ""), unit)
@@ -213,7 +212,9 @@ def parse_objects(folder, unit, components, copper_layers=()):
                 boundary="native_"+use+"_opening",object_id=key[5]))
         elif use == "outline":
             board_polys.append(poly)
-    # Multiple outlines/cutouts are not collapsed into a rectangle or guessed union.
+    # OUTLINE and DESIGN_OUTLINE may repeat the same native contour. Deduplicate
+    # exact normalized geometry only; distinct outlines/cutouts remain gaps.
+    board_polys=list({poly.normalize().wkb_hex:poly for poly in board_polys}.values())
     if len(board_polys) == 1:
         result["board_outline"] = list(board_polys[0].exterior.coords)
     for kind, count in unsupported.items():

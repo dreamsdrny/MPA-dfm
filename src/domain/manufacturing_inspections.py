@@ -91,20 +91,21 @@ def _scan_drill_features(holes, capability, total_layers, limits, collector):
     for process, key, label, capkey in (("mechanical", "min_mech_drill", "最小机械工具孔径", "min_mech_drill"),
         ("mechanical", "max_mech_drill", "最大机械工具孔径", "max_mech_drill"),
         ("laser", "min_laser_via", "最小激光工具孔径", "min_laser_via")):
-        candidates = [(d, h) for d, h in holes if h.get("process") == process]
+        candidates = [(d, h) for d, h in holes if h.get("process") == process and
+                      isinstance(h.get("diameter_mm"),(int,float)) and not isinstance(h["diameter_mm"],bool) and h["diameter_mm"]>0]
         if candidates:
             drill, hole = (max if key.startswith("max") else min)(candidates, key=lambda r: r[1]["diameter_mm"])
             # Existing scanner emits failures; this evidence is non-duplicating.
             actual, required = hole["diameter_mm"], _to_mm(capability.get("drill", {}).get(capkey))
             evidence.append(dict(check_key=key, label=label, scope="明确"+process+"孔", inspected=required is not None,
-                complete=not any(h.get("process") is None for _, h in holes), available=True, source=drill["path"],
+                complete=not any(h.get("process") is None or h.get("diameter_mm") is None for _, h in holes), available=True, source=drill["path"],
                 measured=actual, required_data="NC工具孔径+明确mechanical/laser工艺；不证明成品孔公差"))
             measurements.append(dict(check_key=key, item=label, measured=actual, capability=required, source=drill["path"],
                 layer="drill", unit="mm", status="measured", note="已读取并比较的工具孔径；判定见原始问题", capability_path="drill/"+capkey))
         else:
             absent(key, label, "需NC Drill及明确钻孔工艺；不以孔径/名字猜机械或激光")
     # Explicit blind-via process is separate from generic laser-via diameter.
-    laser_blind = [(d, h) for d, h in holes if h.get("process") == "laser" and total_layers
+    laser_blind = [(d, h) for d, h in holes if h.get("process") == "laser" and total_layers and h.get("diameter_mm") is not None
         and type(h.get("start_layer")) is int and type(h.get("end_layer")) is int
         and 1 <= h["start_layer"] < h["end_layer"] <= total_layers
         and (h["start_layer"] == 1) != (h["end_layer"] == total_layers)]

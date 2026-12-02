@@ -30,6 +30,7 @@ def _issue_rows(result):
 def gerber_view(source_path, issues=()):
     """从 Gerber 文件 / 整套目录 / 压缩包读取可绘制图层；原文件只读。"""
     from src.adapters.gerber_analysis import read_film
+    from src.adapters.gerber_analysis import identify_layer
     from src.adapters.gerber_export import gerber_files
     from src.adapters.gerber_input import staged_gerbers
 
@@ -43,6 +44,10 @@ def gerber_view(source_path, issues=()):
             raise ValueError("目录/压缩包内没有可识别的 Gerber 文件")
         for path in files:
             try:
+                with path.open(encoding="ascii",errors="replace") as handle:
+                    if identify_layer(path,handle.read(20000))=="unknown":
+                        warnings.append(path.name+": 图层角色未识别，未解析为制造底图")
+                        continue
                 film = read_film(path)
             except Exception as exc:  # noqa: BLE001  单个坏文件不能伪装成整板图形
                 warnings.append(f"{path.name}: {exc}")

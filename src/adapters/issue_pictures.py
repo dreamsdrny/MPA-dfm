@@ -99,6 +99,33 @@ class IssuePictureContext:
         from src.adapters.gerber_analysis import identify_layer
         target = str(entry.get("layer", "")).lower()
         side = "bottom" if "bottom" in target or target == "bot" else "top"
+        if entry["scope"]=="PCB" and self.pcb.get("geometry_sources"):
+            owner=self.pcb["geometry_sources"].get(entry.get("source_id"))
+            if not owner or entry.get("coordinate_frame_id")!=owner.get("coordinate_frame_id"):return []
+            snapshots=self.pcb.get("report_geometry_sources",{})
+            snapshot=snapshots.get(entry.get("source_id"))
+            if snapshot and snapshot.get("coordinate_frame_id")==entry.get("coordinate_frame_id"):
+                from shapely import from_wkb
+                candidates=[dict(role=r["role"],name=r["name"],path=r.get("source",owner["path"]),
+                    geometry=from_wkb(r["geometry_wkb"]),objects=[]) for r in snapshot.get("layers",[])]
+                exact=[r for r in candidates if r["name"].lower()==target or r["role"].lower()==target]
+                return exact+[r for r in candidates if r["role"]=="outline" and r not in exact]
+            if owner["kind"] in ("odb","ipc2581"):
+                key=(owner["kind"],owner["path"],owner.get("step"))
+                if key not in self.cache:
+                    if len(self.cache)>=24:raise ValueError("图片来源数量超预算")
+                    if owner["kind"]=="odb":
+                        from src.adapters.odb_reader import parse_odb
+                        parsed=parse_odb(owner["path"],owner.get("step"))
+                    else:
+                        from src.adapters.ipc2581_reader import parse_ipc2581
+                        parsed=parse_ipc2581(owner["path"],owner.get("step"))
+                    from shapely import from_wkb
+                    self.cache[key]=[dict(role=r["role"],name=r["name"],path=r.get("source",owner["path"]),
+                        geometry=from_wkb(r["geometry_wkb"]),objects=[]) for r in parsed.get("films",[])]
+                return [r for r in self.cache[key] if r["name"].lower()==target or r["role"].lower()==target]
+        # Component-coordinate/BOM comparisons are not geometry findings. Never
+        # draw their unrelated coordinates on a manufacturing source's copper.
         if entry["scope"]=="SMT" and self.smt.get("picture_odb_layers"):
             from shapely import from_wkb
             return [dict(role=r["role"],path=r["source"],geometry=from_wkb(r["geometry_wkb"]),objects=[]) for r in self.smt["picture_odb_layers"]
@@ -143,7 +170,10 @@ class IssuePictureContext:
                     entry.get("coordinate_system") == "brd" and f.get("brd_alignment") and f["role"] == "copper_"+side]
         return [self._film(p) for p in dict.fromkeys(paths)]
 
-    def render(self, entry):
+    def render(self, entry, *, mode="detail", size=None):
+        """Render a source-bound crop; overview never imports another XY frame."""
+        from src.infrastructure.cancellation import checkpoint
+        checkpoint()
         if self.rendered >= MAX_PICTURES:
             return None, "图片数量超过 200；其余坐标/问题仍完整保留"
         x, y = finite(entry.get("x_mm")), finite(entry.get("y_mm"))
@@ -162,24 +192,45 @@ class IssuePictureContext:
         use_objects = bool(geometry) and (geometry.get("alignment_confirmed") is True or entry["scope"] == "PCB" and entry.get("coordinate_system") == "brd")
         if not layers and not use_objects:
             return None, "未生成图片：缺少对应 Gerber/已确认对象轮廓" + ("；"+error if error else "")
+        width,height=size or (PICTURE_WIDTH,PICTURE_HEIGHT)
+        if mode not in ("detail","overview") or not 100<=width<=1600 or not 100<=height<=1000:
+            raise ValueError("图片模式/尺寸超出范围")
         radius = 2.5
         refs = {str(entry.get("refdes", "")).upper(), str(entry.get("other_refdes", "")).upper()} - {""}
-        selected = [row for row in geometry.get("components", []) if str(row.get("refdes", "")).upper() in refs and row.get("outline")]
+        selected = [row for row in geometry.get("components", []) if str(row.get("refdes", "")).upper() in refs and row.get("outline")] if use_objects else []
         pin_targets={(str(entry.get("refdes", "")).upper(),str(entry.get("pin", ""))),
                      (str(entry.get("other_refdes", "")).upper(),str(entry.get("other_pin", "")))}
         pin_selected=[row for row in geometry.get("pads", []) if row.get("outline") and
                       (str(row.get("refdes", "")).upper(),str(row.get("pin", ""))) in pin_targets and
-                      row.get("side")==entry.get("side",entry.get("layer"))] if entry.get("pin") else []
+                       row.get("side")==entry.get("side",entry.get("layer"))] if entry.get("pin") and use_objects else []
         if pin_selected:radius=.6
-        for row in pin_selected or selected:
-            for px, py in row["outline"]:
-                radius = min(4 if pin_selected else 15, max(radius, abs(px-x)+(.15 if pin_selected else .5), abs(py-y)+(.15 if pin_selected else .5)))
-        window = box(x-radius, y-radius, x+radius, y+radius)
-        scale = min((PICTURE_WIDTH-24)/(2*radius), (PICTURE_HEIGHT-48)/(2*radius))
-        cx, cy = PICTURE_WIDTH/2, (PICTURE_HEIGHT-24)/2
+        points=[(x,y)]
+        for row in pin_selected or selected:points.extend(row["outline"])
+        witness=entry.get("witness_mm",[]) if len(set(entry.get("witness_layers",[])))<=1 else []
+        for point in witness:
+            if len(point)==2 and all(finite(v) is not None for v in point):points.append(tuple(point))
+        if mode=="overview":
+            bounds=[film["geometry"].bounds for film in layers if not film["geometry"].is_empty]
+            if use_objects:
+                if geometry.get("board_outline"):bounds.append(Polygon(geometry["board_outline"]).bounds)
+                else:bounds.extend(Polygon(r["outline"]).bounds for r in geometry.get("components",[]) if r.get("outline"))
+            for a,b,c,d in bounds:points.extend([(a,b),(c,d)])
+        if len(points)>1:
+            x0=min(p[0] for p in points);x1=max(p[0] for p in points)
+            y0=min(p[1] for p in points);y1=max(p[1] for p in points)
+            pad=max(.12,max(x1-x0,y1-y0)*.12)
+            x0-=pad;x1+=pad;y0-=pad;y1+=pad
+        else:x0,y0,x1,y1=x-radius,y-radius,x+radius,y+radius
+        center_x,center_y=(x0+x1)/2,(y0+y1)/2
+        scale=min((width-24)/max(x1-x0,.01),(height-48)/max(y1-y0,.01))
+        cx, cy = width/2, (height-24)/2
+        # Use precisely the same rectangular viewport for clipping and paint.
+        # Formerly a square crop clipped data that should fit a wide image.
+        window=box(center_x-(width-24)/scale/2,center_y-(height-48)/scale/2,
+                   center_x+(width-24)/scale/2,center_y+(height-48)/scale/2)
         def transform(px, py):
-            return (cx+(px-x)*scale, cy-(py-y)*scale)
-        image = Image.new("RGB", (PICTURE_WIDTH, PICTURE_HEIGHT), "#101820")
+            return (cx+(px-center_x)*scale, cy-(py-center_y)*scale)
+        image = Image.new("RGB", (width,height), "#101820")
         draw = ImageDraw.Draw(image)
         def paint(shape, fill, outline=None):
             if shape.is_empty:
@@ -197,7 +248,8 @@ class IssuePictureContext:
         visible_geometry = False
         colors = {"copper": "#d79529", "mask": "#236f3d", "silkscreen": "#eeeecc", "paste": "#7d91af", "outline": "#ffffff"}
         for film in layers:
-            part = film["geometry"].intersection(window)
+            checkpoint()
+            part = (film["geometry"].boundary if film["role"]=="outline" else film["geometry"]).intersection(window)
             visible_geometry |= not part.is_empty
             paint(part, colors.get(film["role"].split("_")[0], "#999999"))
             if film["role"] == "outline":
@@ -211,6 +263,7 @@ class IssuePictureContext:
         if use_objects:
             side = str(entry.get("layer", entry.get("side", ""))).upper()
             for row in sum((geometry.get(k, []) for k in ("components","bounds","pads","via_pads","shields","laser_regions","thermal_pads","mask_openings","paste_openings")), []):
+                checkpoint()
                 if not row.get("outline") or side in ("TOP", "BOTTOM") and row.get("side") != side:
                     continue
                 poly = Polygon(row["outline"])
@@ -252,16 +305,19 @@ class IssuePictureContext:
                     draw.text(transform(px,py),str(row.get("refdes",""))+":"+str(row.get("pin","")),fill="white")
         if not visible_geometry and not object_count:
             return None, "未生成图片：此位置未取得对象轮廓"
-        draw.rectangle((cx-12,cy-12,cx+12,cy+12), outline="#ff3333", width=2)
-        draw.line((cx-18,cy,cx+18,cy), fill="#ff3333", width=1)
-        draw.line((cx,cy-18,cx,cy+18), fill="#ff3333", width=1)
-        draw.rectangle((0,PICTURE_HEIGHT-25,PICTURE_WIDTH,PICTURE_HEIGHT), fill="#203040")
-        draw.text((5,PICTURE_HEIGHT-20), f"X={x:.4f} Y={y:.4f} mm {str(entry.get('layer',''))[:10]}"+ (f" pins {entry.get('pin')}/{entry.get('other_pin')}" if pin_selected else ""), fill="white")
+        mx,my=transform(x,y)
+        draw.rectangle((mx-10,my-10,mx+10,my+10), outline="#ff3333", width=2)
+        draw.line((mx-16,my,mx+16,my), fill="#ff3333", width=1)
+        draw.line((mx,my-16,mx,my+16), fill="#ff3333", width=1)
+        if len(witness)==2:draw.line([transform(*p) for p in witness],fill="#ff5555",width=2)
+        draw.rectangle((0,height-25,width,height), fill="#203040")
+        draw.text((5,height-20), f"{mode.upper()} X={x:.4f} Y={y:.4f} mm {str(entry.get('layer',''))[:16]}"+ (f" pins {entry.get('pin')}/{entry.get('other_pin')}" if pin_selected else ""), fill="white")
         stream = io.BytesIO()
         image.save(stream, format="PNG")
         stream.seek(0)
         self.rendered += 1
         boundary_note = "；PLACE_BOUND 为占位边界，非本体认证" if any(row.get("boundary") == "place_bound" for row in selected) else ""
+        if mode=="overview":boundary_note+="；总览仅表示当前同源已提供轮廓范围，无板框不证明完整板外形"
         return stream, "真实资料局部图；红框为问题位置（非尺寸标尺）；保持原点轴向，不自动镜像底面；" + str(entry.get("caption", "代表位置")) + boundary_note + "\n来源：" + "；".join(dict.fromkeys(sources))
 
 

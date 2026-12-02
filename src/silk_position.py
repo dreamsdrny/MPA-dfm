@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from src.design_geometry import _seg_seg_dist
-from src.pick import _UNIT_MM, _to_mm
+from src.pick import _UNIT_MM as _UNIT_MM, _to_mm
 
 GEOMETRY_SKILL = r'''
 procedure(evan_geometry_row(fp obj kind ref)

@@ -235,9 +235,11 @@ def _read_film(path):
             # Multiple-name attributes are ambiguous; do not assign to the first.
             net = nets[0] if len(nets) == 1 and nets[0] not in ("", "N/C") else ""
             net = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), net)
+            pins = attrs.get(".P", ()) if isinstance(attrs, dict) else ()
             objects.append(dict(index=index, geometry=pieces, width=width, dark=polarity,
-                                centerline=_centerline(obj),
-                                net=net))
+                                 centerline=_centerline(obj),
+                                 net=net, refdes=pins[0] if len(pins) == 2 else "",
+                                 pin=pins[1] if len(pins) == 2 else ""))
         commit()
     aligned = bool(re.search(r"G04\s+File Origin:\s*Cadence Allegro", header, re.IGNORECASE))
     aligned &= not bool(re.search(r"G04\s+Mirror:\s*(?:Yes|True)", header, re.IGNORECASE))
@@ -609,7 +611,7 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     # A source owns its own coordinate frame; attachment/merging cannot certify
     # alignment to another independently supplied set of manufacturing files.
     import hashlib
-    kind = "odb" if label == "ODB++" else "gerber" if label == "Gerber" else "nc"
+    kind = "ipc2581" if label == "IPC-2581" else "odb" if label == "ODB++" else "gerber" if label == "Gerber" else "nc"
     root = str(bundle.get("folder", ""))
     source_id = "source-" + hashlib.sha256((kind + "\0" + str(Path(root).resolve()).casefold()).encode()).hexdigest()[:24]
     result.setdefault("geometry_sources", {})[source_id] = dict(source_id=source_id, coordinate_frame_id=source_id, path=root, kind=kind)

@@ -186,6 +186,10 @@ def parse_features(text, profile=False, symbols_external=None):
         surface_index, surface_invalid = None, False
 
     for index, raw in enumerate(text.splitlines(), 1):
+        if index%256==0:
+            from src.infrastructure.cancellation import checkpoint
+            checkpoint()
+        if index>2_000_000 or feature_count>500_000:raise ValueError("ODB++图元/文本行数超预算")
         line = raw.strip()
         if line.startswith(("@", "&")):
             key, _, value = line[1:].partition(" ")
@@ -283,7 +287,7 @@ def parse_features(text, profile=False, symbols_external=None):
                     shape = LineString(coords).buffer(width/2, quad_segs=32)
                 add(shape, pol, kind=kind, attrs=attr_values(line),
                     **(dict(x_mm=number(tokens[1])*scale, y_mm=number(tokens[2])*scale,
-                            symbol=definition[0]) if kind == "P" else dict(width_mm=width)))
+                             symbol=definition[0]) if kind == "P" else dict(width_mm=width, centerline_mm=coords)))
             else:
                 raise ValueError("未支持 features 命令: " + kind)
         except (ValueError, IndexError, KeyError, TypeError, ZeroDivisionError, OverflowError) as exc:

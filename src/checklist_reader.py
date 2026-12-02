@@ -4,7 +4,6 @@ BRD-AI: Excel Checklist解析器
 """
 import re
 import openpyxl
-from typing import Dict, Any, List, Optional
 
 
 def _parse_value_with_unit(text: str) -> dict:

@@ -136,6 +136,8 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     """
     analysis = _clean_value(analysis or {})
     board_meta = _clean_value(board_meta or {})
+    from src.domain.report_content import normalize_content
+    content = normalize_content(board_meta.get("report_content"))
     if exclude_sheets is None:
         from src.domain.report_sheets import excluded_sheets
         exclude_sheets = excluded_sheets(board_meta.get("report_sheets"))
@@ -145,6 +147,13 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     summary = analysis.get("issue_summary", {})
 
     wb = openpyxl.Workbook()
+    for name,rows,keys,flag in (("制造BOM核对",analysis.get("manufacturing_bom_analysis",{}).get("rows",[]),("refdes","status","side","footprint","part_number","issues"),"manufacturing_bom"),
+                           ("器件坐标核对",analysis.get("placement_comparison",[]),("refdes","status","supplied_x_mm","supplied_y_mm","x_mm","y_mm","issues"),"placement"),
+                           ("IPC端子核对",analysis.get("ipc_terminal_comparison",[]),("refdes","pin","supplied_net","manufacturing_net","status","note"),"ipc_terminal"),
+                           ("PCB资料清单",analysis.get("pcb_material_ledger",[]),("kind","path","status","note"),"material_ledger")):
+        if rows and content[flag]:
+            page=wb.create_sheet(name);page.append(list(keys));page._preserve_records=True
+            for row in rows:page.append([_fmt(row.get(key)) for key in keys])
     stackup = analysis.get("stackup") or []
     if stackup:
         from openpyxl.drawing.image import Image as ExcelImage
@@ -351,6 +360,36 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
         for row in analysis["geometry_scan_stats"]:
             scan_sheet.append([row.get(key) for key in ("rule", "layer", "objects", "candidates", "complete")])
         scan_sheet.append(["总耗时 s", analysis.get("geometry_elapsed_seconds")])
+    if analysis.get("layer_measurements"):
+        page=wb.create_sheet("逐层线宽与颈宽")
+        page.append(["铜层","层序","描画最小宽mm","最终铜横截面mm","侵蚀分裂颈宽mm","X mm","Y mm","边界扫描完成","来源","范围说明","独立铜最小间距mm"])
+        for row in analysis["layer_measurements"]:
+            declared=row.get("min_declared_width") or {}
+            boundary=row.get("min_boundary_width") or {}
+            neck=row.get("min_neck_width") or {}
+            witness=neck or boundary or declared
+            page.append([row.get("layer"),row.get("copper_index"),declared.get("width_mm"),boundary.get("measured"),
+                neck.get("measured"),witness.get("x_mm"),witness.get("y_mm"),row.get("stats",{}).get("complete"),row.get("source"),row.get("scope"),
+                (row.get("min_component_spacing") or {}).get("measured")])
+        page.freeze_panes="A2";page.auto_filter.ref=page.dimensions
+        page._report_header_row=1;page._preserve_records=True
+        for col in page.columns:page.column_dimensions[col[0].column_letter].width=25
+    if analysis.get("connectivity"):
+        page=wb.create_sheet("网络连通检查")
+        page.append(["项目","网络","层","状态","X mm","Y mm","说明"])
+        data=analysis["connectivity"]
+        page.append(["检查范围",None,None,"当前数据完整" if data.get("complete") else "部分范围",None,None,data.get("scope")])
+        for row in data.get("findings",[]):
+            page.append([row.get(k) for k in ("item","net","layer","status","x_mm","y_mm","note")])
+        for gap in data.get("gaps",[]):page.append(["完整性缺口",None,None,"未核实",None,None,gap])
+        page.append([])
+        page.append(["网络","逻辑端子数","匹配端子数","物理分量数","缺失端子"])
+        for row in data.get("net_summaries",[]):
+            page.append([row.get("net"),row.get("expected_terminals"),row.get("matched_terminals"),
+                         row.get("physical_components")," / ".join(row.get("missing_terminals",[]))])
+        page.freeze_panes="A2";page.auto_filter.ref=page.dimensions
+        page._report_header_row=1;page._preserve_records=True
+        for col in page.columns:page.column_dimensions[col[0].column_letter].width=30
     border = _thin_border()
     title_font = Font(name="Arial", size=14, bold=True)
     header_font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
@@ -771,7 +810,29 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
         for row in analysis.get("bom_findings", []):
             detail.append([row.get(k, "") for k in ("status", "refdes", "rule", "reason", "source")])
         _sanitize_workbook(wb)
-    _apply_sheet_selection(wb, exclude_sheets)
+    excluded = list(exclude_sheets or [])
+    if not content["issue_summary"]:
+        excluded += ["Issue summary"]
+        excluded += [name for name in wb.sheetnames if name.startswith("Issue") and name[5:].isdigit()]
+    if not content["issue_details"]:
+        excluded += [name for name in wb.sheetnames if name.startswith("Issue") and name[5:].isdigit()]
+        if "Issue summary" in wb.sheetnames:
+            for row in wb["Issue summary"].iter_rows():
+                for cell in row:
+                    if cell.hyperlink and str(cell.hyperlink.target or "").startswith("#'Issue"):
+                        cell.hyperlink = None
+    if not content["ipc_terminal"]:
+        excluded.append("IPC端子核对")
+    if not content["problem_locations"]:
+        excluded.append("问题坐标")
+    if not content["placement"]:
+        excluded.append("器件坐标核对")
+    if not content["material_ledger"]:
+        excluded.append("PCB资料清单")
+    if not content["manufacturing_bom"]:
+        excluded += ["制造BOM核对", "BOM与BRD器件核对", "BOM数量与重复", "BOM核对问题"]
+    excluded.append("Info")
+    _apply_sheet_selection(wb, list(dict.fromkeys(excluded)))
     _write_report_directory(wb)
     _sanitize_workbook(wb)
     return wb

@@ -79,8 +79,8 @@ def build_combined_workbook(pcb, smt, board_meta=None, *, exclude_sheets=None):
                             break
     append_smt_sheets(wb, smt, prefix="SMT_", pictures=False)
     # Preserve legacy detail-sheet links while keeping one global image owner.
-    wb.remove(wb["PCB_Issue summary"])
-    wb.remove(wb["SMT_Issue summary"])
+    for name in ("PCB_Issue summary", "SMT_Issue summary"):
+        if name in wb.sheetnames: wb.remove(wb[name])
     overview = wb.create_sheet("DFM总览", 0)
     _table(overview, ["项目", "内容"], [
         ["报告", "PCB + SMT 综合 DFM 报告"],
@@ -132,20 +132,23 @@ def build_combined_workbook(pcb, smt, board_meta=None, *, exclude_sheets=None):
             ["范围", "编号", "项目", "优先级", "状态", "输入值", "要求", "单位",
              "说明", "改善建议", "来源/备注"], rows)
     from src.adapters.issue_pictures import add_issue_summary, pcb_entries, smt_entries
+    from src.domain.report_content import normalize_content
+    content=normalize_content(board_meta.get("report_content"))
     entries = pcb_entries(pcb, pcb_groups)
     for index, entry in enumerate(entries, 1):
         detail = f"PCB_Issue{index}"
         if detail in wb.sheetnames:
             entry["detail_sheet"] = detail
-    add_issue_summary(wb, entries + smt_entries(smt), pcb, smt)
-    for index, entry in enumerate(entries, 1):
-        if entry.get("detail_sheet"):
-            page = wb[entry["detail_sheet"]]
-            page.cell(7,3, "代表图片见全局 Issue summary；每组只保留一张图")
-            page.cell(7,3).hyperlink = f"#'Issue summary'!D{index+1}"
-        elif "PCB_能力库覆盖" in wb.sheetnames:
-            # 没有独立明细页的提示型问题，回到能力库覆盖查看状态与所需资料。
-            wb["Issue summary"].cell(index + 1, 3).hyperlink = "#'PCB_能力库覆盖'!A1"
+    if content["issue_summary"]:
+        add_issue_summary(wb, entries + smt_entries(smt), pcb, smt)
+        for index, entry in enumerate(entries, 1):
+            if entry.get("detail_sheet"):
+                page = wb[entry["detail_sheet"]]
+                page.cell(7,3, "代表图片见全局 Issue summary；每组只保留一张图")
+                page.cell(7,3).hyperlink = f"#'Issue summary'!D{index+1}"
+            elif "PCB_能力库覆盖" in wb.sheetnames:
+                # 没有独立明细页的提示型问题，回到能力库覆盖查看状态与所需资料。
+                wb["Issue summary"].cell(index + 1, 3).hyperlink = "#'PCB_能力库覆盖'!A1"
     # PCB_逐项能力 已由 build_dfm_workbook 生成；这里不再重复创建，
     # 否则 openpyxl 会追加 PCB_逐项能力1 的同名空壳页，也绕过用户的 Sheet 选择。
     # All imported strings are literal data, also in the reused PCB worksheets.
@@ -195,6 +198,10 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
         raise ValueError("请先完成 PCB 分析")
     if kind in ("dfm", "smt") and not smt:
         raise ValueError("请先完成 SMT 分析")
+    # A standalone report must neither validate nor label the unselected result.
+    # Both snapshots can be present when the user selects only SMT/PCB in Qt.
+    if kind=="pcb":smt=None
+    if kind=="smt":pcb=None
     _verify_report_sources(pcb, smt)
     target = Path(path).resolve()
     ext = target.suffix.lower()
@@ -209,8 +216,11 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
         if pcb_hash and smt_hash and pcb_hash != smt_hash:
             raise ValueError("PCB 与 SMT 结果来自不同版本的 BRD，不能合并")
     board_meta = board_meta or {}
-    if board_meta.get("hide_low_priority"):
-        pcb, smt = filter_report_priority(pcb, smt)
+    report_layout=board_meta.get("report_layout","engineering")
+    if report_layout not in ("concise","detailed","engineering"):raise ValueError("未知报告布局")
+    # CSV/JSON/TXT are complete data snapshots: the content selection (including
+    # hiding low-priority findings) is a presentation option for Excel/HTML only.
+    # Filtering before the format branch silently contradicted that contract.
     from src.domain.report_sheets import excluded_sheets
     excluded = excluded_sheets(board_meta.get("report_sheets")) if kind in ("pcb", "dfm") else None
     # One selection produces one file, never implicit TXT/JSON sidecars.
@@ -246,16 +256,25 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
             staged.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         else:
             workbook = Path(tmp) / "report.xlsx"
-            if kind == "smt":
-                export_smt_report(smt, workbook)
+            report_pcb, report_smt = pcb, smt
+            if ext in (".xlsx", ".html") and board_meta.get("hide_low_priority"):
+                report_pcb, report_smt = filter_report_priority(
+                    pcb, smt, board_meta.get("report_keep_low_priority"))
+            if report_layout in ("concise","detailed"):
+                from src.adapters.review_report import build_review_workbook
+                book=build_review_workbook(kind,report_pcb,report_smt,board_meta)
+                try:format_workbook(book).save(workbook)
+                finally:book.close()
+            elif kind == "smt":
+                export_smt_report(report_smt, workbook)
                 from openpyxl import load_workbook
                 loaded = load_workbook(workbook)
                 format_workbook(loaded).save(workbook)
                 loaded.close()
             elif kind == "pcb":
-                format_workbook(build_dfm_workbook(pcb, board_meta, exclude_sheets=excluded)).save(workbook)
+                format_workbook(build_dfm_workbook(report_pcb, board_meta, exclude_sheets=excluded)).save(workbook)
             else:
-                format_workbook(build_combined_workbook(pcb, smt, board_meta, exclude_sheets=excluded)).save(workbook)
+                format_workbook(build_combined_workbook(report_pcb, report_smt, board_meta, exclude_sheets=excluded)).save(workbook)
             if ext == ".xlsx":
                 staged = workbook
             elif ext == ".txt":
@@ -316,18 +335,39 @@ def _write_document_from_workbook(workbook_path, path, ext):
     parts = ["<!doctype html><html lang='zh'><meta charset='utf-8'><title>EVAN DFM 分析报告</title>"
              "<style>body{font:14px Arial,sans-serif;margin:32px;color:#243449}table{border-collapse:collapse;width:100%;margin-bottom:28px}"
              "td,th{border:1px solid #dbe3ed;padding:8px;white-space:pre-wrap;vertical-align:top}th{background:#17334d;color:white}"
-             "h1,h2{color:#17334d}img{max-width:720px}</style><h1>EVAN · DFM 分析报告</h1>"] if ext == ".html" else []
+             "h1,h2{color:#17334d}img{max-width:100%;height:auto;display:block}.sheet{overflow-x:auto;margin-bottom:28px}"
+             "table{table-layout:auto}th{min-width:65px}td{min-width:65px}td.picture{min-width:540px}td.thumbnail{min-width:220px}"
+             "</style><h1>EVAN · DFM 分析报告</h1>"] if ext == ".html" else []
     try:
-        for ws in wb:
+        for sheet_index,ws in enumerate(wb):
             if ext == ".html":
-                parts.append("<h2>" + escape(ws.title) + "</h2><table>")
-                for index, row in enumerate(ws.values):
-                    tag = "th" if index == 0 else "td"
-                    parts.append("<tr>" + "".join(f"<{tag}>" + escape(str(v) if v is not None else "") + f"</{tag}>" for v in row) + "</tr>")
-                parts.append("</table>")
+                parts.append(f"<h2 id='sheet-{sheet_index}'>" + escape(ws.title) + "</h2><div class='sheet'><table>")
+                images={}
                 for image in ws._images:
-                    data = base64.b64encode(image._data()).decode("ascii")
-                    parts.append(f"<img alt='问题图片' src='data:image/{image.format};base64,{data}'>")
+                    anchor=image.anchor._from
+                    images.setdefault((anchor.row+1,anchor.col+1),[]).append(image)
+                for index, row in enumerate(ws.iter_rows(),1):
+                    tag = "th" if index == 1 else "td"
+                    cells=[]
+                    for cell in row:
+                        from openpyxl.cell.cell import MergedCell
+                        if isinstance(cell,MergedCell):continue
+                        merged=next((r for r in ws.merged_cells.ranges if r.min_row==cell.row and r.min_col==cell.column),None)
+                        spans=(f" colspan='{merged.max_col-merged.min_col+1}' rowspan='{merged.max_row-merged.min_row+1}'" if merged else "")
+                        value=escape(str(cell.value) if cell.value is not None else "")
+                        if cell.hyperlink and cell.hyperlink.target:
+                            import re
+                            target=re.fullmatch(r"#'([^']+)'![A-Z]+\d+",cell.hyperlink.target)
+                            if target and target[1] in wb.sheetnames:value=f"<a href='#sheet-{wb.sheetnames.index(target[1])}'>{value}</a>"
+                        anchored=images.get((cell.row,cell.column),[])
+                        image_width=0
+                        for image in anchored:
+                            data=base64.b64encode(image._data()).decode("ascii")
+                            image_width=getattr(getattr(image.anchor,"ext",None),"cx",image.width*9525)/9525
+                            value+=f"<img alt='{escape(ws.title)} R{cell.row}C{cell.column}' style='width:{image_width:g}px;max-width:100%' src='data:image/{image.format};base64,{data}'>"
+                        cells.append(f"<{tag}{spans}"+((" class='thumbnail'" if image_width<400 else " class='picture'") if anchored else "")+f">{value}</{tag}>")
+                    parts.append("<tr>"+"".join(cells)+"</tr>")
+                parts.append("</table></div>")
             else:
                 parts.append("\n=== " + ws.title + " ===")
                 parts.extend("\t".join(str(v) if v is not None else "" for v in row) for row in ws.values)
@@ -337,28 +377,61 @@ def _write_document_from_workbook(workbook_path, path, ext):
         wb.close()
 
 
-def filter_report_priority(pcb, smt):
-    """Presentation filter only: verdict, coverage and underlying counts remain unchanged."""
+def filter_report_priority(pcb, smt, keep=None):
+    """Presentation filter only: verdict, coverage and underlying counts remain unchanged.
+
+    ``keep`` carries the individually selected low-priority finding keys (see
+    :mod:`src.domain.report_priority`); those findings stay in the report even
+    when the bulk low-priority switch is off.  Coordinates follow their kept
+    issue through ``member_ids`` so the detail pages never show a location whose
+    issue was hidden (or hide a location whose issue was explicitly kept).
+    """
+    from src.domain.finding_identity import tag_finding
+    from src.domain.pcb_issues import group_issues
+    from src.domain.report_priority import is_low_priority, keep_keys, report_keep_key
+    keep = keep_keys(keep)
     pcb, smt = deepcopy(pcb), deepcopy(smt)
-    low = {"低", "low", "LOW", "info"}
     if pcb:
         issues = pcb.get("issues", [])
-        hidden = [i for i in issues if i.get("severity") in low]
+        retained, hidden, kept_low = [], [], []
+        for issue in issues:
+            if is_low_priority(issue):
+                if report_keep_key(issue) in keep:
+                    retained.append(issue)
+                    kept_low.append(issue)
+                else:
+                    hidden.append(issue)
+            else:
+                retained.append(issue)
+        kept_ids = {finding for group in group_issues(kept_low, pcb.get("problem_locations", []))
+                    for finding in group.get("member_ids") or []}
         hidden_rules = {i.get("rule") for i in hidden}
-        retained_rules = {i.get("rule") for i in issues if i.get("severity") not in low}
-        pcb["issues"] = [i for i in issues if i.get("severity") not in low]
+        retained_rules = {i.get("rule") for i in retained if not is_low_priority(i)}
+        locations = []
+        for row in pcb.get("problem_locations", []):
+            if is_low_priority(row):
+                if tag_finding(dict(row))["finding_id"] in kept_ids:
+                    locations.append(row)
+                continue
+            if row.get("item") not in hidden_rules or row.get("item") in retained_rules:
+                locations.append(row)
+        pcb["issues"] = retained
+        pcb["problem_locations"] = locations
         pcb["items"] = [i for i in pcb.get("items", []) if i.get("status") != "info" and
-                        i.get("severity") not in low and (i.get("item") not in hidden_rules or i.get("item") in retained_rules)]
-        pcb["problem_locations"] = [i for i in pcb.get("problem_locations", []) if
-            i.get("severity") not in low and (i.get("item") not in hidden_rules or i.get("item") in retained_rules)]
-        pcb["report_filter_note"] = f"报告隐藏低优先级 {len(hidden)} 条问题；原始分析结论/错误计数不变"
+                        not is_low_priority(i) and (i.get("item") not in hidden_rules or i.get("item") in retained_rules)]
+        note = f"报告隐藏低优先级 {len(hidden)} 条问题"
+        if kept_low:
+            note += f"；单独保留 {len(kept_low)} 条"
+        pcb["report_filter_note"] = note + "；原始分析结论/错误计数不变"
         summary = dict(pcb.get("issue_summary", {}))
-        summary["低"] = 0
-        summary["总计"] = len(pcb["issues"])
+        summary["低"] = len(kept_low)
+        summary["总计"] = len(retained)
         pcb["issue_summary"] = summary
     if smt:
-        smt["items"] = [i for i in smt.get("items", []) if i.get("severity") not in low]
-        smt["report_filter_note"] = "已隐藏低优先级项目；结论/覆盖率仍引用完整分析"
+        smt["items"] = [i for i in smt.get("items", []) if
+                        not is_low_priority(i) or report_keep_key(i) in keep]
+        smt["report_filter_note"] = ("已隐藏低优先级项目并保留所选项目；结论/覆盖率仍引用完整分析"
+                                     if keep else "已隐藏低优先级项目；结论/覆盖率仍引用完整分析")
     return pcb, smt
 
 
@@ -402,6 +475,8 @@ def _write_csv(path, kind, pcb, smt, board_meta):
                                                       if item.get("source_detail") else "")))
             for row in pcb.get("problem_locations", []):
                 write("问题坐标", "PCB", pcb, row)
+            for name,rows in (("制造BOM核对",pcb.get("manufacturing_bom_analysis",{}).get("rows",[])),("器件坐标核对",pcb.get("placement_comparison",[])),("IPC端子核对",pcb.get("ipc_terminal_comparison",[]))):
+                for row in rows:write(name,"PCB",pcb,dict(row,item=name,note="；".join(row.get("issues",[])) or row.get("note","")))
             for row in pcb.get("hole_measurements", []):
                 write("孔工艺实测", "PCB", pcb, dict(row, note=row.get("note", "")+"；规则来源："+row.get("rule_source", "")))
             for row in pcb.get("manufacturing_measurements", []):

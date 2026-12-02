@@ -523,7 +523,6 @@ _DETAIL_HEADERS = ["位号", "类别", "前缀", "封装", "面别", "X(mm)", "Y
 
 def export_component_csv(inv: dict, path: str) -> str:
     """导出明细 CSV (UTF-8 BOM, Excel 直接打开)。"""
-    import csv
 
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

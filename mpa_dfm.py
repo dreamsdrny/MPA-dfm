@@ -2,7 +2,15 @@
 import sys
 import traceback
 
-from evan_dfm import _crash_path, main
+def main(argv=None):
+    argv=list(sys.argv[1:] if argv is None else argv)
+    # Old diagnostic flags remain explicit compatibility routes. Normal startup
+    # never imports Tk or loads the legacy UI.
+    if "--legacy-tk" in argv or any(arg.startswith("--check-") and arg!="--check-qt" for arg in argv):
+        from evan_dfm import main as legacy
+        return legacy([arg for arg in argv if arg!="--legacy-tk"])
+    from mpa_dfm_qt import main as qt_main
+    return qt_main(argv)
 
 
 if __name__ == "__main__":
@@ -12,7 +20,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception:
         try:
-            with open(_crash_path(), "w", encoding="utf-8") as handle:
+            from src.infrastructure.diagnostics import log_path
+            with log_path().open("w", encoding="utf-8") as handle:
                 handle.write(traceback.format_exc())
         except OSError:
             pass

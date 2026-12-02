@@ -23,6 +23,8 @@ OPTIONAL_SHEETS = (
     ("统一检查状态", "各检查项的统一状态"),
     ("制造检查实测", "制造检查实测值"),
     ("几何扫描预算", "几何扫描对象数与耗时"),
+    ("逐层线宽与颈宽", "同源逐层宽度量测与见证坐标、算法范围"),
+    ("网络连通检查", "逻辑网表与物理铜图连通性、完整性缺口"),
 )
 
 OPTIONAL_SHEET_TITLES = tuple(title for title, _label in OPTIONAL_SHEETS)

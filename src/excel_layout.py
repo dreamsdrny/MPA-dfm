@@ -20,6 +20,30 @@ def format_workbook(wb):
     internal_links = [cell.hyperlink for sheet in wb for cells in sheet for cell in cells
                       if cell.hyperlink and cell.hyperlink.target and cell.hyperlink.target.startswith("#")]
     for ws in wb:
+        if getattr(ws,"_review_layout",False):
+            # The reviewer layout owns fixed widths/image blocks. Generic
+            # autosizing would shrink/cover images or split member records.
+            for cells in ws:
+                lines=1
+                for cell in cells:
+                    cell.alignment=Alignment(vertical="top",wrap_text=True)
+                    if isinstance(cell.value,str):cell.data_type="s"
+                    if cell.value is not None:
+                        merged=next((area for area in ws.merged_cells.ranges if area.min_row==cell.row and area.min_col==cell.column),None)
+                        width=sum(ws.column_dimensions[get_column_letter(c)].width for c in range(
+                            merged.min_col,merged.max_col+1)) if merged else ws.column_dimensions[cell.column_letter].width
+                        lines=max(lines,wrapped_lines(cell.value,width))
+                r=cells[0].row
+                ws.row_dimensions[r].height=min(395,max(ws.row_dimensions[r].height or 36,lines*15+8))
+            ws.print_title_rows="1:1"
+            ws.print_area=f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+            ws.sheet_properties.pageSetUpPr.fitToPage=True
+            ws.page_setup.orientation="landscape"
+            ws.page_setup.paperSize=ws.PAPERSIZE_A3 if ws.max_column>10 else ws.PAPERSIZE_A4
+            ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0;ws.page_setup.scale=None
+            ws.page_margins=PageMargins(left=.2,right=.2,top=.35,bottom=.35,header=.1,footer=.1)
+            ws.oddFooter.center.text="Page &P / &N"
+            continue
         picture_rows = getattr(ws, "_issue_picture_rows", [])
         # Loaded workbooks have drawing anchors but not custom Python metadata.
         loaded_pictures = bool(getattr(ws, "_images", [])) and not picture_rows

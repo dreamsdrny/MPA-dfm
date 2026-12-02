@@ -15,10 +15,18 @@ def analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_pa
     return isolated_call(__name__, "_analyze_odb", (path, step, object_rules, scan_limits, preview_path, geometry_options), timeout=180)
 
 
-def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None):
+def analyze_parsed_odb(path,layout,geometry_options=None):
+    """Reuse the selected, source-verified layout; do not decode all layers twice."""
+    from src.infrastructure.isolated import isolated_call
+    options=geometry_options or {}
+    return isolated_call(__name__,"_analyze_odb",(path,layout.get("selected_step"),options.get("object_rules"),
+        options.get("scan_limits"),None,options,layout),timeout=180)
+
+
+def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None,parsed_layout=None):
     started = perf_counter()
     before = source_fingerprint(path)
-    layout = parse_odb(path, step=step)
+    layout = parsed_layout if parsed_layout is not None else parse_odb(path, step=step)
     if layout["status"] == "needs_step":
         raise ValueError("ODB++ 有多个 step，请选择: " + ", ".join(layout["steps"]))
     films, pads, vias, errors = {}, [], [], []

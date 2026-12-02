@@ -59,11 +59,13 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
         process = hole["process"]
         keys = ("min_mech_drill", "max_mech_drill") if process == "mechanical" else ("min_laser_via",) if process == "laser" else ()
         values = [_to_mm(capability.get("drill", {}).get(key)) for key in keys]
-        if not keys or any(value is None for value in values):
+        if not keys or hole.get("diameter_mm") is None or any(value is None for value in values):
             diameter_missing += 1
         for key, required in zip(keys, values):
             if required is None:
                 continue
+            if hole.get("diameter_mm") is None:
+                continue  # slot outline is not an explicitly declared tool diameter
             diameter_checked += 1
             actual = hole["diameter_mm"]
             note = f"Excellon 工具孔径；孔索引 {hole['index']}；{process}；非成品孔公差证明"

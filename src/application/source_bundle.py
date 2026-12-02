@@ -13,16 +13,16 @@ def is_odb_source(path):
     import tarfile
     path = Path(path)
     if path.is_dir():
-        return (path / "matrix/matrix").is_file() or any(p.is_file() for p in path.glob("*/matrix/matrix"))
+        return any((path / name).is_file() or any(p.is_file() for p in path.glob("*/"+name)) for name in ("matrix/matrix","matrix/matrix.gz","matrix/matrix.Z"))
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            return any(n.replace("\\", "/").lower().endswith(("matrix/matrix", "matrix/matrix.gz")) for n in archive.namelist())
+            return any(n.replace("\\", "/").lower().endswith(("matrix/matrix", "matrix/matrix.gz","matrix/matrix.z")) for n in archive.namelist())
     try:
         with tarfile.open(path, "r:*") as archive:
             for count, member in enumerate(archive):
                 if count > 100000:
                     raise ValueError("归档成员过多")
-                if member.name.lower().endswith(("matrix/matrix", "matrix/matrix.gz")):
+                if member.name.lower().endswith(("matrix/matrix", "matrix/matrix.gz","matrix/matrix.z")):
                     return True
     except tarfile.ReadError:
         pass

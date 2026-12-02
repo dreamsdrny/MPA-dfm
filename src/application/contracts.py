@@ -1,5 +1,5 @@
 """Application request DTOs; contain plain values and no engine/UI dependencies."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -26,3 +26,5 @@ class PCBAnalysisRequest:
     native_data: dict | None = None
     allow_partial_sources: bool = False
     bom_path: str = ""
+    geometry_options: dict = field(default_factory=dict)
+    export_auxiliary: bool = False

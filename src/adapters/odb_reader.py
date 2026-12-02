@@ -103,6 +103,11 @@ def _components(text, side, packages, nets, source, step, default_scale=None):
 
 
 def parse_odb(path, step=None, object_checks_only=False):
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__,"_parse_odb",(path,step,object_checks_only),timeout=240)
+
+
+def _parse_odb(path,step=None,object_checks_only=False):
     from src.design_inputs.odb_features import parse_features
     with InputContainer(path) as container:
         roots = {name[:-len("matrix/matrix")] for name in container.names
@@ -230,6 +235,9 @@ def parse_odb(path, step=None, object_checks_only=False):
                 continue
             role = {"SIGNAL": "copper", "POWER_GROUND": "copper", "SOLDER_MASK": "mask",
                      "SOLDER_PASTE": "paste", "SILK_SCREEN": "silkscreen", "DRILL": "drill"}.get(kind, "unknown")
+            if role=="unknown":
+                result["warnings"].append(name+": 非受支持制造角色（"+kind+"），保留清单但不耗用图形预算解析装配/制图层")
+                continue
             if object_checks_only and (role not in ("copper", "mask", "paste", "drill") or
                     role == "copper" and copper_indices.get(name.casefold()) not in (1, len(copper_defs))):
                 continue  # Explicit outer-object scope; not full layer coverage.

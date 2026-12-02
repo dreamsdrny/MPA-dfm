@@ -96,16 +96,11 @@ class InputContainer:
         if name.lower().endswith(".z"):
             if data[:2] != b"\x1f\x9d":
                 raise ValueError("ODB++ .Z 文件不是 Unix compress 数据: " + name)
-            # Conservative upper bound: at most one phrase per 9 input bits,
-            # each no longer than the maximum dictionary. Reject before unlzw.
-            if len(data) < 3 or data[2] & 0x60 or not 9 <= (data[2] & 0x1f) <= 16:
-                raise ValueError("ODB++ .Z 文件头无效: " + name)
-            max_bits = max(10, data[2] & 0x1f)
-            upper_bound = ((max(0, len(data) - 3) * 8 + 8) // 9) * (1 << max_bits)
-            if upper_bound > min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - self.bytes_read):
-                raise ValueError("ODB++ .Z 解压无法安全限量；请先在隔离环境解压为普通文件")
-            from unlzw3 import unlzw
-            data = unlzw(data)
+            # Bound actual output incrementally instead of rejecting almost all
+            # real .Z members with an excessively pessimistic phrase estimate.
+            from src.infrastructure.bounded_lzw import decompress
+            try:data=decompress(data,min(MAX_FILE_BYTES,MAX_TOTAL_BYTES-self.bytes_read))
+            except ValueError as exc:raise ValueError("ODB++ .Z 安全限量解压失败："+str(exc)) from exc
         self.bytes_read += len(data)
         if len(data) > MAX_FILE_BYTES or self.bytes_read > MAX_TOTAL_BYTES:
             raise ValueError("制造资料读取/解压超出预算")

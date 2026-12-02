@@ -253,7 +253,13 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                             for key in ("stackup", "layers", "layer_count", "copper_um", "material_stackup"):
                                 payload["updates"].pop(key, None)
                             raise ValueError("叠构铜层数与 BOARD_LAYERS 不一致，拒绝自动填铜厚")
-                        thickness = length_mm(rows[0]["BOARD_BOARD_THICKNESS"], unit)
+                        # Cadence versions populate either documented field.
+                        # Both explicit values must agree if both are present.
+                        thicknesses=[length_mm(rows[0][key],unit) for key in ("BOARD_THICKNESS","BOARD_BOARD_THICKNESS")
+                                     if str(rows[0].get(key,"")).strip()]
+                        if len(thicknesses)==2 and (None in thicknesses or abs(thicknesses[0]-thicknesses[1])>1e-6):
+                            raise ValueError("原生板厚字段冲突，不选择其中之一")
+                        thickness=thicknesses[0] if thicknesses else None
                         if thickness is not None and thickness > 0:
                             payload["updates"]["board_thickness"] = thickness
                 except (OSError, ValueError) as exc:

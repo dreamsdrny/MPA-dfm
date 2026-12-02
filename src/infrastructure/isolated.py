@@ -13,7 +13,7 @@ def _worker(send, module, name, args, kwargs):
         value = getattr(importlib.import_module(module), name)(*args, **kwargs)
         send.send((True, value))
     except BaseException as exc:
-        send.send((False, str(exc)))
+        send.send((False, str(exc) or type(exc).__name__+"：解析资源不足或异常，检查未完成"))
     finally:
         send.close()
 
@@ -21,7 +21,8 @@ def _worker(send, module, name, args, kwargs):
 def isolated_call(module, name, args=(), kwargs=None, timeout=90, force=False):
     # Unit-level calls remain directly testable; packaged UI workers always
     # isolate parsing so cancellation can terminate a stalled native GEOS call.
-    if not force and (not getattr(sys, "frozen", False) or current_token() is None):
+    token=current_token()
+    if not force and (token is None or not getattr(sys,"frozen",False) and not getattr(token,"isolate_parsers",False)):
         checkpoint()
         value = getattr(importlib.import_module(module), name)(*args, **(kwargs or {}))
         checkpoint()
@@ -42,7 +43,9 @@ def isolated_call(module, name, args=(), kwargs=None, timeout=90, force=False):
                 raise ValueError(f"解析超过 {timeout}s 预算，子进程已终止；检查未完成")
             if not child.is_alive():
                 raise ValueError("解析子进程异常退出，检查未完成")
-        ok, value = receive.recv()
+        try:ok, value = receive.recv()
+        except (EOFError,OSError) as exc:
+            raise ValueError("解析子进程在返回结果前退出，可能触及内存限制；检查未完成") from exc
         checkpoint()
         if not ok:
             raise ValueError(value)

@@ -43,10 +43,21 @@ def run_brd_pipeline(request, *, smt_snapshot=None, progress=None, on_extracted=
     verify_sources(sources)
     if on_extracted:
         on_extracted(deepcopy(native))
+    auxiliary=None
+    if request.export_auxiliary:
+        from src.application.brd_auxiliary import export_brd_auxiliary
+        auxiliary=export_brd_auxiliary(request.brd_path,str(output),native,request.editor_path,request.timeout,progress)
     checkpoint()
     # pcb_workflow runs design/BOM BEFORE native export, then geometry and
     # consistency. Failure of optional exporters preserves explicit coverage.
     pcb = run_pcb_analysis(replace(request, native_data=native), progress=progress)
+    if auxiliary:
+        pcb["brd_auxiliary_export"]=auxiliary
+        pcb.setdefault("input_fingerprints",[]).extend(auxiliary["artifacts"])
+        for kind,entry in auxiliary["stages"].items():
+            pcb.setdefault("geometry_coverage",[]).append(dict(rule="native_export_"+kind,status="measured" if entry["status"]=="exported" else "partial",
+                note=entry.get("error") or entry.get("note",""),required_data="" if entry["status"]=="exported" else "核实原生导出工具与许可"))
+            if entry["status"]!="exported":pcb.setdefault("release_blockers",[]).append(kind+"："+(entry.get("error") or entry.get("note","资料未完整取得")))
     verify_sources(sources)
     if content_sha256(request.brd_path) != digest:
         raise ValueError("BRD在本轮分析期间变化")

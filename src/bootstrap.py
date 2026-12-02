@@ -21,7 +21,7 @@ class StartupContext:
     dependencies: tuple[str, ...]
 
 
-def prepare_startup(license_path=None):
+def prepare_startup(license_path=None, *, ui_backend="tk"):
     logger = configure_logging()
     logger.info("Startup checks started")
     try:
@@ -40,7 +40,14 @@ def prepare_startup(license_path=None):
         config = load_runtime_config(resources)
         if runtime_path.exists() and manifest is not None:
             verify_checksum(runtime_path, manifest["files"]["config/internal/application.yaml"])
-        dependencies = check_dependencies()
+        if ui_backend == "qt":
+            from src.infrastructure.dependencies import REQUIRED_MODULES
+            dependencies = check_dependencies(tuple(m for m in REQUIRED_MODULES if m!="tkinter") +
+                                              ("PySide6.QtWidgets", "defusedxml.ElementTree"))
+        elif ui_backend == "tk":
+            dependencies = check_dependencies()
+        else:
+            raise ValueError("未知GUI后端")
         configure_executor(config.max_workers, config.max_pending)
     except ImportError as exc:
         logger.exception("Startup dependency could not be imported")

@@ -4,7 +4,7 @@ BRD-AI: PCB文件解析器 (Module 1)
 """
 import re
 import os
-from typing import Dict, Any, List, Optional
+from typing import List, Optional
 
 
 def extract_brd_info(brd_path: str) -> dict:

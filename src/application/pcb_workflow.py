@@ -50,6 +50,11 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
                               if request.geometry_data else None)
     geometry_options = (load_geometry_data(request.geometry_data, request.brd_path)
                          if request.geometry_data else None)
+    if not isinstance(request.geometry_options, dict):
+        raise ValueError("geometry_options必须是明确对象")
+    if request.geometry_options:
+        geometry_options = dict(geometry_options or {}, **deepcopy(request.geometry_options))
+        verify_sources(geometry_options.get("configuration_sources", []))
     if native and native.get("objects"):
         from src.adapters.extracta_objects import pcb_geometry_options
         generated_options = pcb_geometry_options(native, design.get("layer_count"), request.auto_manufacturing)
@@ -118,6 +123,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     if capability_fingerprint(request.factory) != rule_hash or result.get("rule_sha256") != rule_hash:
         raise ValueError("PCB 能力 YAML 在分析期间发生变化，请重新分析")
     verify_sources(request.stackup_sources)
+    verify_sources(request.geometry_options.get("configuration_sources", []))
     result["input_brd"] = request.brd_path
     result["input_brd_sha256"] = brd_digest
     result["input_fingerprints"] = sources + result.get("input_fingerprints", []) + [deepcopy(source) for source in request.stackup_sources
@@ -159,6 +165,7 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
 def _input_fingerprints(request, geometry_options=None):
     from src.design_inputs.coordination import source_fingerprint
     paths = [request.geometry_data, request.coordinate_dir, request.bom_path]
+    paths += [s["path"] for s in request.geometry_options.get("configuration_sources", [])]
     paths += [request.odb_path, request.gerber_dir]
     if not request.auto_manufacturing:
         # Explicit JSON and folder-local dfm_geometry.json can point at an NC
@@ -213,7 +220,7 @@ def _drill_source(folder, geometry_options):
 
 
 def verify_analysis_sources(result):
-    if result.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb"):
+    if result.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb", "ipc2581_only","pcb_materials"):
         from src.infrastructure.snapshots import verify_sources
         verify_sources(result.get("input_fingerprints", []))
         if capability_fingerprint(result["factory"]) != result.get("rule_sha256"):

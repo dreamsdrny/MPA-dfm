@@ -4,7 +4,6 @@ BRD-AI: 报告生成器 (Module 6)
 """
 import os
 from datetime import datetime
-from typing import Dict, Any, List
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
@@ -20,7 +19,6 @@ def generate_excel_report(
 
     header_font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
-    pass_fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
     warn_fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
     error_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
     thin_border = Border(

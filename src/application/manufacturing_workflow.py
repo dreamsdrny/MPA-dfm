@@ -6,7 +6,7 @@ from pathlib import Path
 
 from src.manufacturing_export import export_brd_manufacturing, verify_export_manifest, native_drill_metadata
 from src.dfm_engine import analyze_design, capability_fingerprint
-from src.gerber_analysis import analyze_gerbers, attach_gerber_result, read_film, write_preview
+from src.gerber_analysis import analyze_gerbers, attach_gerber_result, read_film, write_preview,identify_layer
 from src.gerber_export import gerber_files
 from src.odb_dfm import analyze_odb, attach_odb_result
 from src.pcb_locations import attach_locations
@@ -104,6 +104,8 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
             films = []
             for path in gerber_files(folder):
                 try:
+                    with path.open(encoding="ascii",errors="replace") as handle:
+                        if identify_layer(path,handle.read(20000))=="unknown":continue
                     films.append(read_film(path))
                 except (ValueError, OSError, SyntaxError, ArithmeticError) as exc:
                     # A failed film must be recorded, not abort valid layers
@@ -165,7 +167,7 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
                 drill_options[key] = dict(drill_options[key], alignment_confirmed=False)
         extra = scan_layout_checks(manifest["directory"], [], set(), [], [], GeometryCollection(),
                                    load_capability(board_type, capability_level, factory),
-                                   copper_layers(design, design.get("copper_um", 35)), drill_options,
+                                    copper_layers(design, design.get("copper_um", 35)), drill_options,
                                    ScanLimits(**options.get("scan_limits", {})))
         geometry = dict(checks=extra["checks"], errors=extra["errors"], source_label="NC Drill",
                          inspection_evidence=extra.get("inspection_evidence", []),

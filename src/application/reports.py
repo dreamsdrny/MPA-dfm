@@ -8,18 +8,23 @@ from src.infrastructure.snapshots import copy_request, verify_sources
 from src.adapters.workbench_report import REPORT_FORMATS, REPORT_LABELS, default_report_name
 from src.domain.report_sheets import (OPTIONAL_SHEETS, OPTIONAL_SHEET_TITLES, excluded_sheets,
                                       normalize_selection)
+from src.domain.report_content import (CONTENT_OPTIONS, DEFAULT_CONTENT, describe_content, full_content,
+                                       normalize_content)
 from src.domain.verdict import VERDICT_LABELS
 from src.adapters.coordination_report import STATUS_LABELS
 
 __all__ = ["OPTIONAL_SHEETS", "OPTIONAL_SHEET_TITLES", "REPORT_FORMATS", "REPORT_LABELS", "STATUS_LABELS",
-           "VERDICT_LABELS", "default_report_name", "excluded_sheets", "export_brd_report",
+           "VERDICT_LABELS", "CONTENT_OPTIONS", "DEFAULT_CONTENT", "describe_content", "full_content",
+           "normalize_content", "default_report_name", "excluded_sheets", "export_brd_report",
            "export_coordination", "export_report", "normalize_selection", "preview_coordination"]
 
 
 def export_report(kind, path, pcb=None, smt=None, board_meta=None):
     pcb, smt, board_meta = copy_request((pcb, smt, board_meta))
+    if kind=="pcb":smt=None
+    if kind=="smt":pcb=None
     meta = board_meta or {}
-    if pcb and pcb.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb"):
+    if pcb and pcb.get("analysis_mode") in ("gerber_only", "odb_only", "gerber_odb", "ipc2581_only"):
         target = Path(path).resolve()
         for source in pcb.get("input_fingerprints", []):
             original = Path(source["path"])

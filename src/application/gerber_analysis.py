@@ -22,6 +22,7 @@ class GerberAnalysisRequest:
     capability_level: str = "standard"
     geometry_data: str = ""
     stackup_sources: tuple = ()
+    geometry_options: dict = field(default_factory=dict)
 
 
 def import_gerber(source_path):
@@ -68,6 +69,9 @@ def run_gerber_analysis(request):
             drill = Path(options["drill_directory"])
             options["drill_directory"] = str((drill if drill.is_absolute() else config.parent / drill).resolve())
         options["data_source"] = str(config)
+    if not isinstance(request.geometry_options,dict):
+        raise ValueError("geometry_options必须是明确对象")
+    options.update(deepcopy(request.geometry_options))
     design = deepcopy(request.design)
     # A BRD-free input never inherits measurements or command alignment from BRD.
     if any(key.startswith("_brd") for key in design):
