@@ -5,23 +5,26 @@ import json
 from pathlib import Path
 
 config_source=Path(os.environ.get('EVAN_CONFIG_DIR','config'))
+qt_only=os.environ.get('EVAN_QT_ONLY')=='1'
 issuer=json.loads((config_source/'license_policy.json').read_text(encoding='utf-8'))
 hook=Path('build')/'evan_issuer_runtime.py'
 hook.parent.mkdir(parents=True,exist_ok=True)
 hook.write_text('import sys\nsys._evan_issuer_public = '+repr(issuer.get('public_key',''))+'\n',encoding='utf-8')
 
 a = Analysis(
-    ['mpa_dfm.py'], pathex=[], binaries=[],
+    ['mpa_dfm_qt.py' if qt_only else 'mpa_dfm.py'], pathex=[], binaries=[],
     datas=[(os.environ.get('EVAN_CONFIG_DIR','config'), 'config'), ('skill', 'skill'),
            ('templates/assembly_rules.json', 'templates'),
            ('templates/hole_process_rules.json', 'templates'),
            ('templates/smt_bom_attributes.csv', 'templates'),
-           ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.')] + collect_data_files('gerbonara'),
-    hiddenimports=collect_submodules('src.ui') + collect_submodules('src.brd_analysis') + collect_submodules('src.services')
+           ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.'),
+           ('THIRD_PARTY_NOTICES.txt','.'),('LICENSE','.')]+collect_data_files('gerbonara'),
+    hiddenimports=([m for m in collect_submodules('src.ui') if m.rsplit('.',1)[-1].startswith('qt_')] if qt_only else collect_submodules('src.ui')) + collect_submodules('src.brd_analysis') + collect_submodules('src.services')
                   + collect_submodules('src.application') + collect_submodules('src.domain')
-                  + collect_submodules('src.adapters') + collect_submodules('src.infrastructure'),
+                  + collect_submodules('src.adapters') + collect_submodules('src.infrastructure')
+                  + ['unlzw3'],  # startup contract still checks this compatibility dependency
     hookspath=[], hooksconfig={}, runtime_hooks=[str(hook)],
-    excludes=['lxml', 'src.fab_data_reader', 'src.fab_viewer'],
+    excludes=['lxml', 'src.fab_data_reader', 'src.fab_viewer']+(['tkinter','_tkinter','PySide6.QtWebEngineCore','PySide6.QtWebEngineWidgets','PySide6.QtWebEngineQuick','PySide6.QtPdf','PySide6.QtPdfWidgets'] if qt_only else []),
     noarchive=False, optimize=0,
 )
 pyz = PYZ(a.pure)
