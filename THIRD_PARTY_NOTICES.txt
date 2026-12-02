@@ -1,0 +1,63 @@
+MPA-DFM Qt test build — third-party components and licenses
+
+This build bundles the following third-party runtime components.  Copyright
+remains with each upstream project.  The license identifiers below are the
+terms reported by the installed distributions; the full upstream license and
+copyright texts continue to apply and are not replaced by this summary.
+
+Component (version)                                  License
+--------------------------------------------------------------------------------
+Qt for Python / PySide6-Essentials (6.12.0)           LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+Shiboken6 (6.12.0)                                    LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+Qt 6 runtime: QtCore, QtGui, QtWidgets (dynamic)      LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+Python (3.12)                                         PSF-2.0
+OpenPyXL (3.1.5)                                      MIT
+et-xmlfile (2.0.0)                                    MIT
+PyYAML (6.0.3)                                        MIT
+Jinja2 (3.1.6)                                        BSD-3-Clause
+gerbonara (1.6.3)                                     Apache-2.0
+unlzw3 (0.2.3)                                        MIT
+Shapely (2.2.0)                                       BSD-3-Clause
+GEOS (bundled with Shapely)                           LGPL-2.1-or-later
+NumPy (2.5.5)                                         BSD-3-Clause (bundled parts also 0BSD, MIT, Zlib, CC0-1.0)
+cryptography (50.0.2)                                 Apache-2.0 OR BSD-3-Clause
+OpenSSL (bundled with cryptography)                   Apache-2.0
+Pillow (12.3.0)                                       MIT-CMU
+defusedxml (0.7.1)                                    PSF-2.0
+MarkupSafe (3.0.4)                                    BSD-3-Clause
+libffi                                                MIT
+PyInstaller bootloader (6.22.3)                       GPL-2.0-or-later with the PyInstaller bootloader exception
+Microsoft Visual C++ runtime                          Microsoft redistributable terms
+
+Qt also bundles third-party libraries such as libjpeg-turbo, libpng, libtiff,
+libwebp, FreeType, HarfBuzz, PCRE2 and zlib.  Those libraries remain under
+their respective permissive licenses; their notices are part of the Qt
+distribution.  Only QtCore, QtGui and QtWidgets are used by this application.
+Qt WebEngine is not used.  Qt PDF modules, when present because of the Qt
+distribution packaging, are not used by application code and remain under the
+same LGPL/GPL alternatives.  Qt libraries are dynamically linked and are not
+modified by this project.
+
+PySide6 / Shiboken source and license information:
+https://code.qt.io/cgit/pyside/pyside-setup.git/
+https://doc.qt.io/qtforpython-6/licenses.html
+Qt source: https://code.qt.io/cgit/qt/qtbase.git/
+LGPLv3: https://www.gnu.org/licenses/lgpl-3.0.html
+GPLv3: https://www.gnu.org/licenses/gpl-3.0.html
+
+The project's application source, dependency specifications and build
+instructions are provided in this repository under LICENSE (AGPL-3.0).
+The Python source build loads installed, interface-compatible Qt shared
+libraries.  Users may rebuild the application with modified compatible Qt
+libraries; reverse engineering for debugging such modifications is not
+restricted by this notice.  Issuer signing keys and customer-specific rule
+files are not part of the third-party libraries.
+
+The bounded Unix compress decoder in src/infrastructure/bounded_lzw.py is an
+altered adaptation of the unlzw3/Mark Adler decode flow, with cancellation and
+strict output bounds.  Original attribution and permissive license conditions
+are retained in that source file; it is not represented as unmodified upstream.
+
+IPC-2581 parsing is an independent supported-subset implementation.  No IPC
+certification or endorsement by IPC, Cadence, Siemens or The Qt Company is
+claimed.  No proprietary CAD parser or licensed customer data is embedded.
