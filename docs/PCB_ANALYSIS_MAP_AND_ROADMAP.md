@@ -142,7 +142,7 @@ analyze_deep_source
 | 导出一致性 | 本轮Gerber/NC/ODB及原生对象 | application/export_consistency.py、domain/export_consistency.py | 本轮哈希、层数、可比几何/孔/器件；外部资料不冒充本轮导出 |
 | 状态/结论 | 上述结果与缺口 | domain/inspection_state.py、domain/verdict.py | fail优先；缺资料/部分检查不能当pass |
 
-能力库：`config/suppliers/pcb/pcb_capability_hongban.yaml` 与 `pcb_capability_sihui.yaml`；对象基线：`config/internal/pcb/pcb_object_rules.yaml`。`pcb_design_rules.yaml`还服务其他设计/checklist路径，不能说Qt点击执行就已跑完其中全部规则。
+能力库：`config/suppliers/pcb/pcb_capability_hongban.yaml` 与 `pcb_capability_sihui.yaml`；对象基线：`config/internal/pcb/pcb_object_rules.yaml`。内部设计基线：`config/internal/pcb/pcb_design_rules.yaml` 由 `domain/pcb_design_checks.py` 在几何补充检查中默认执行（选择任一板厂均运行），覆盖 9 类现场问题：器件间距、SMD 焊盘上孔、测试点尺寸、图形到板边、丝印压焊盘、关键焊盘保护胶带、T面镭雕白油块盲孔、0201 焊盘间距、拼版流板标识。内部基线为 `warn_limit` 建议，显式 `design_rules` 覆盖才 `fail`；器件本体/封装/胶带/白油块/拼版需显式声明，缺数据记录覆盖缺口而非通过。`pcb_design_rules.yaml` 还服务其他设计/checklist 路径，不能说 Qt 点击执行就已跑完其中全部规则。
 
 ### 2.5 报告不是检查引擎
 

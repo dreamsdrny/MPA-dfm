@@ -70,6 +70,8 @@
 | `measure_layer_spacing` | 独立最终铜分量最短间距，非全异网DRC |
 | `domain/net_connectivity.py:check_connectivity` | 铜分量＋明确镀孔Z边＋逻辑端子/局部net-tie |
 | `domain/pcb_geometry.py:supplemental_checks` | 孔径、NPTH、明确逐焊盘制造补充检查 |
+| `domain/pcb_design_checks.py:scan_design_rule_checks` | 内部设计基线9类现场问题；缺数据记覆盖缺口，显式覆盖才fail |
+| `adapters/design_configuration.py:design_rules` | 载入pcb_design_rules.yaml＋指纹/防中途变化，镜像object_rules |
 | `domain/pcb_issues.py:group_issues/issue_locations` | 可追溯问题归并、精确成员匹配；不同阈值/来源不混 |
 | `domain/combined_verdict.py:combined_verdict` | 综合报告/UI共用判定，任一明确失败优先 |
 | `domain/stackup_visual.py:build_visual` | Rigid/Flex剖面模型，共用于界面/报告 |
