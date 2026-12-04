@@ -295,7 +295,8 @@ def test_multiple_bom_attribute_matches_do_not_become_brd_identity(tmp_path):
     p=tmp_path/"job.zip";odb_job(p)
     bom=tmp_path/"bom.csv";bom.write_text("refdes,footprint,side\nR1,CHIP,TOP\nR2,CHIP,TOP\n")
     r=analyze_source(import_source(p,"odb"),settings(tmp_path),str(bom))["result"]
-    assert all(row["status"]=="review" for row in r["manufacturing_bom_analysis"]["rows"])
+    assert all(row["status"]=="matched" for row in r["manufacturing_bom_analysis"]["rows"])
+    assert all(row["verification"]["physical_model"]=="unverified" for row in r["manufacturing_bom_analysis"]["rows"])
     assert not r["manufacturing_bom_analysis"]["brd_identity_verified"]
     assert not r["releasable"]
 

@@ -55,7 +55,9 @@ def test_f03_missing_cad_fields_not_matched_and_original_side_preserved(tmp_path
     from src.application.smt_bom import compare_bom
     r = compare_bom(bom_doc(), bound_design(tmp_path, [dict(refdes="R1")]))
     assert r["matched"] == 0 and r["rows"][0]["status"] == "review"
-    assert set(r["rows"][0]["field_states"].values()) == {"missing"}
+    assert all(r["rows"][0]["field_states"][k] == "missing" for k in ("footprint","side","part_number","dnp"))
+    assert r["rows"][0]["refdes_status"] == "associated"
+    assert r["rows"][0]["verification"]["material"] == "unverified"
     assert r["rows"][0]["bom_side"] == "TOP" and r["rows"][0]["cad_side"] == ""
     assert all(row["status"] == "review" for row in r["findings"])
 
