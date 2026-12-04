@@ -2,6 +2,8 @@
 
 本文按当前源码重写，替代旧版累积说明。阅读顺序：[项目总览](README.md) → [使用教程](TUTORIAL.md) → 本教程 → [函数与程序索引](FUNCTION_REFERENCE.md) → [报告开发](REPORT_DEVELOPMENT.md)。历史交付包不加载工作区源码，修改Python后必须重新构建EXE。
 
+如果源码逐文件读起来太慢，先看 [src 目录速读地图](SRC_DIRECTORY_GUIDE.md)；本次针对 `src/adapters/` 的功能、输入输出、真实调用链和兼容入口，另见 [adapters 中文分组教程](adapters/README.md) 及 [全部文件速查](adapters/07_FILE_INDEX.md)。
+
 ## 1. 软件是什么、不是什么
 
 MPA-DFM是离线PCB/SMT制造可行性分析工具。输入BRD、Gerber/Excellon、ODB++、IPC-2581和可选BOM，按明确规则比对设计/几何，输出问题、证据、位置及报告。默认图形界面使用PySide6 Qt Widgets。
@@ -109,6 +111,16 @@ IPC使用`defusedxml`禁止DTD/外部实体，限制文件/节点/深度/递归�
 `design_facts()`将设计事实与工艺量测分scope；`parse_smt_overrides()`要求明确field/value/unit/source，0有效，未知字段不静默忽略。`analyze_smt_workflow()`执行参数、对象、装配及覆盖协调。
 
 BOM只能与哈希绑定当前BRD的原生器件清单核对。Gerber/ODB/IPC器件不替代BRD身份；缺位号不猜最近器件。SMT-only也要核对原生提取BRD哈希，不借另一块板的对象。
+
+### BOM 分层关联（0.0.2-BOM-LINK）
+
+- `domain.bom_association` 独立记录位号、物料身份、可选属性、装配状态和物理兼容性。`matched` 只表示位号已关联且已提供字段无冲突，不表示全部属性或制造通过；`refdes_matched` 单列统计。BOM 可以不含封装、面别、坐标、DNP 列。
+- BOM 未提供可选列为 `not_provided`；提供但设计未提供为 `missing`；双方明确不同为 `conflict`。未知 DNP 不默认贴装。已给定约束在设计侧缺失时仍保留待验证，明确字段冲突、重复位号、数量问题仍报出。
+- CPN、IPN、MPN 独立保留；不把 `???` 或 CAD Value 当批准的 MPN，不全局去连字符猜料号。Value 仅记录候选证据。`association_graph` 保存物料→实例→CAD模型来源链接，`library_models` 为空；未接入 `D:\LIbPratice\PCB_LIB`，焊盘/引脚/长宽/间距/高度兼容性始终尚未验证。
+- 基于明确描述/类型识别锡膏、裸板、文档和 PCBA 总成，保留为 `not_applicable`；无位号总成保存在 `nonplacement_rows`，不产生空位号错误。普通器件空位号仍告警，不按位号前缀豁免。
+- BOM 与 BRD/ODB++ 器件清单核对无需 Gerber。`adapters.odb_reader.read_odb_inventory()` 只读 CMP/PRP/EDA，不解析铜/阻焊/profile 图形。Qt BOM 表双击只在同来源底图定位，BRD 原点预览不需要 CAM；原点十字不是本体尺寸。
+- 报告勾选“制造 BOM 核对”后，新增“BOM分层关联”保留全部器件、非贴装物料、独立验证和来源，正常分类不进入 Issue。物理兼容性和整体制造放行限制保持不变。
+- `tools/check_bom_links.py --out <证据.json>` 提供只读核对验收；可传 `--bom`、`--native-snapshot`、`--odb-inventory`、`--step`。EXE 授权启动后对应 `--check-bom <证据.json>`，不绕过许可证。
 
 ## 9. GUI、任务和显示
 
@@ -318,7 +330,19 @@ R6全量回归1,024通过、1跳过（旧Tk/Tcl环境）、17子测试通过、0
 
 R5的1,021项全量与R4的1,019项全量属于历史中间包，不与R6全量混算。
 
+**全覆盖扩展（当前工作区，未重建EXE）：**本轮只新增测试文件，不改动既有测试与源码。新增`tools/test_domain_units_extended.py`、`test_snapshot_geometry_extended.py`、`test_archives_extended.py`、`test_brd_physical_units.py`、`test_checklist_io_extended.py`、`test_pcb_reader_units.py`、`test_report_generator_units.py`、`test_aux_dialogs_units.py`、`test_application_units_extended.py`、`test_acceptance_diagnostics.py`、`test_dfm_locate_units.py`、`test_brd_analysis_demo.py`、`test_legacy_cli_units.py`、`test_checklist_diagnostics_units.py`、`test_ui_shell_units.py`、`test_pick_and_small_units.py`、`test_legacy_cli_extended.py`、`test_pcb_diagnostic_units.py`、`test_application_facades_units.py`、`test_rigid_cross_section_units.py`、`test_smt_extended_units.py`、`test_brd_catalog_units.py`、`test_extracta_objects_units.py`、`test_allegro_bridge_units.py`、`test_checklist_workflow_units.py`、`test_main_window_more_units.py`、`test_analyze_dialog_units.py`、`test_gerber_panel_units.py`、`test_manufacturing_dialog_units.py`、`test_dfm_dialog_units.py`、`test_small_edges_units.py`、`test_smt_sources_extended_units.py`、`test_smt_report_units.py`、`test_gerber_reader_units.py`、`test_normalized_manufacturing_units.py`、`test_isolated_units.py`、`test_report_priority_units.py`、`test_gerber_package_units.py`、`test_brd_mcad_units.py`、`test_brd_capability_reports_units.py`、`test_brd_assembly_units.py`、`test_brd_database_units.py`、`test_brd_manufacturing_units.py`、`test_brd_reader_units.py`、`test_brd_exports_units.py`、`test_smt_panel_units.py`、`test_net_locate_dialog_units.py`、`test_qt_workbench_units.py`、`test_dfm_dialog_handlers_units.py`。全部使用合成夹具/快照补测深层分支，`brd_mcad`、`brd_capability_reports`、`brd_assembly`、`brd_database`、`brd_manufacturing`、`brd_reader`、`brd_exports`、`smt_panel`、`smt_sources`、`extracta_objects`、`allegro_bridge`、`pcb_diagnostic`、`impedance_panel`等模块达到99%左右；`net_locate_dialog.py`98%、`qt_workbench.py`99%、`dfm_dialog.py`由80%提升。覆盖为多轮`coverage run --append --source=src`合并结果，`output/coverage_full.json`总计41,291条语句、覆盖38,235条、缺3,056条、92.6%（显示93%）。
+
+本轮收集2,188项，按文件分三组串行执行：844通过+661通过+674通过=2,179通过、8跳过（旧Tk/Tcl初始化环境）、17子测试通过。单进程一次跑完2,188项时在`test_workbench_ui.py`附近出现原生访问冲突（0xC0000005，无pytest汇总），分组后同组用例均正常；分组中`test_audit_f01_f10.py::test_examples_cover_f01_through_f10`在组内因Tk资源失败，单独复测通过，属于既有Tk环境偶发，未改动该用例。以上为合成覆盖扩展，不代表真实客户板或SMT已验证；SMT仍执行禁用，BRD→ODB++仍缺`brd2odb.exe`。
+
 ### 给测试者的操作顺序
+
+**EQ 0.0.3（当前修订）：**同一产品可混选BRD、Gerber、ODB++、BOM、坐标等资料；按内容识别、逐来源执行并统一比较所选PCB厂商能力，不平均百分比、不跨来源抵消缺口。详见[DELIVERY_0.0.3.md](DELIVERY_0.0.3.md)。只交付`EQ_PCB_DFM_0.0.3.exe`、不附ZIP，验收记录见`output/delivery_003_20261203/`。
+
+**EQ 0.0.2（历史修订）：**Main仅保留指定14字段，问题集中到九列Issue summary，单项页提供具体内容、改进方向及往返链接；参考810 XLSM仅只读学习版式，不执行宏。详见[DELIVERY_0.0.2.md](DELIVERY_0.0.2.md)。只交付`EQ_PCB_DFM_0.0.2.exe`、不附ZIP，验收记录见`output/delivery_002_20261203/`。下述0.0.1与R7为历史功能记录，不是当前发行路径。
+
+**EQ 0.0.1（当前修订）：**Gerber RAR/RAR5、安全限量解包、主输入目录自动作为输出目录、同类BOM集中Issue页、清晰Layout图片与往返超链接、深蓝白EQ紫色下划线图标，详见[DELIVERY_0.0.1.md](DELIVERY_0.0.1.md)。最终验收记录与当前包路径以`output/delivery_001_20261203/`为准。
+
+**2026-12-03 R7修订：**报告产品名、孔壁实测/尺寸图片、BOM非贴装用途与BRD/ODB++独立核对、EQ图标和Excel排版见[DELIVERY_R7.md](DELIVERY_R7.md)。R6为历史包，新交付与真实资料证据位于`delivery/EQ_PCB_DFM_R7_Final2_20261203/`和`output/delivery_r7_20261203/`。不能沿用上文R6哈希或旧覆盖率作为R7源码验证结果。
 
 | 你的资料 | 主来源入口 | 可选补充 | 结果口径 |
 |---|---|---|---|

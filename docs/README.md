@@ -299,6 +299,8 @@ Qt Widgets / CLI
 | [开发教程](DEVELOPMENT.md) | 环境、配置/授权、五区界面、导入/执行调用链、领域边界、测试、打包 |
 | [函数与程序索引](FUNCTION_REFERENCE.md) | 程序名称、路径/函数、作用、输入输出和关键注释 |
 | [DFM 报告开发](REPORT_DEVELOPMENT.md) | Valor 结构参考、简洁/详细/工程布局、位置双图、预算和验证 |
+| [src 目录速读地图](SRC_DIRECTORY_GUIDE.md) | 按实际文件夹说明职责、关键入口、兼容层和最短阅读路线 |
+| [adapters 中文分组教程](adapters/README.md) | 输入解析、Cadence/原生导出、配置证据、报告图片、BRD 能力与 59 个文件索引 |
 
 ---
 
@@ -309,3 +311,6 @@ Qt Widgets / CLI
 - Qt 采用动态库；Qt-only 构建不包含 WebEngine 与 Qt PDF。
 - Ed25519 内嵌授权签名不是 Windows Authenticode 证书签名。
 - 本项目不声称获得 IPC、Cadence、Siemens 或 The Qt Company 的认证或背书。
+# 联合分析构建（2026-12-04）
+
+新增多来源身份/刚性配准、跨文件对象映射、IPC与实际铜连通核对、验证后叠构互补及厂商证据台账。仅BRD时回读本轮原生制造/IPC产物；缺导出器不伪造。使用合同和能力边界见 [联合分析0.0.1说明](JOINT_ANALYSIS_0.0.1.md)。
