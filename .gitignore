@@ -77,3 +77,8 @@ config/suppliers/
 # Assistant session memory and local scratch notes
 .memsearch/
 
+# Coverage artefacts
+.coverage
+.coverage.*
+htmlcov/
+

@@ -17,7 +17,8 @@ a = Analysis(
            ('templates/assembly_rules.json', 'templates'),
            ('templates/hole_process_rules.json', 'templates'),
            ('templates/smt_bom_attributes.csv', 'templates'),
-           ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.'),
+            ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.'),
+            ('eq.ico', '.'), ('eq.png', '.'),
            ('THIRD_PARTY_NOTICES.txt','.'),('LICENSE','.')]+collect_data_files('gerbonara'),
     hiddenimports=([m for m in collect_submodules('src.ui') if m.rsplit('.',1)[-1].startswith('qt_')] if qt_only else collect_submodules('src.ui')) + collect_submodules('src.brd_analysis') + collect_submodules('src.services')
                   + collect_submodules('src.application') + collect_submodules('src.domain')
@@ -36,4 +37,4 @@ build_name = f"{base_name}_{build_stamp}" if build_stamp else base_name
 exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name=build_name,
            debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
           upx_exclude=[], runtime_tmpdir=None, console=False,
-          disable_windowed_traceback=False, icon=['evan.ico'])
+           disable_windowed_traceback=False, icon=['eq.ico'])
