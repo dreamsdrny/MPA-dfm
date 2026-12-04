@@ -61,12 +61,13 @@ def _run_driver(module, function, output, *args, **kwargs):
                        str(output), args_json, kwargs_json]
             process = subprocess.run(
                 command, cwd=ROOT, env=env, capture_output=True, text=True,
-                timeout=600)
+                encoding="utf-8", errors="replace", timeout=600)
     else:
         process = subprocess.run(
             [sys.executable, "-X", "utf8", "-c", code, str(output),
              args_json, kwargs_json],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
+            cwd=ROOT, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=600)
     assert process.returncode == 0, process.stderr[-3000:]
     marker = process.stdout.split("<<<RESULT", 1)[1].split("RESULT>>>", 1)[0]
     return json.loads(marker)
