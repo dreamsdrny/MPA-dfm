@@ -26,21 +26,28 @@ def format_workbook(wb):
             for cells in ws:
                 lines=1
                 for cell in cells:
-                    cell.alignment=Alignment(vertical="top",wrap_text=True)
+                    cell.alignment=Alignment(horizontal=cell.alignment.horizontal,vertical=cell.alignment.vertical or "top",wrap_text=True)
                     if isinstance(cell.value,str):cell.data_type="s"
                     if cell.value is not None:
                         merged=next((area for area in ws.merged_cells.ranges if area.min_row==cell.row and area.min_col==cell.column),None)
                         width=sum(ws.column_dimensions[get_column_letter(c)].width for c in range(
                             merged.min_col,merged.max_col+1)) if merged else ws.column_dimensions[cell.column_letter].width
-                        lines=max(lines,wrapped_lines(cell.value,width))
+                        # CJK and Excel word wrapping need more room than raw
+                        # character counts, especially long paths/status cells.
+                        lines=max(lines,wrapped_lines(cell.value,max(4,width*.82)))
                 r=cells[0].row
-                ws.row_dimensions[r].height=min(395,max(ws.row_dimensions[r].height or 36,lines*15+8))
-            ws.print_title_rows="1:1"
+                ws.row_dimensions[r].height=min(395,max(ws.row_dimensions[r].height or 36,lines*18+14))
+            header=getattr(ws,"_report_header_row",1)
+            ws.print_title_rows=f"{header}:{header}"
             ws.print_area=f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
             ws.sheet_properties.pageSetUpPr.fitToPage=True
             ws.page_setup.orientation="landscape"
             ws.page_setup.paperSize=ws.PAPERSIZE_A3 if ws.max_column>10 else ws.PAPERSIZE_A4
             ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0;ws.page_setup.scale=None
+            if getattr(ws,"_delivery_summary",False):ws.page_setup.paperSize=ws.PAPERSIZE_A3
+            if getattr(ws,"_delivery_cover",False):
+                ws.page_setup.orientation="portrait"
+                if ws.max_row<=36:ws.page_setup.fitToHeight=1
             ws.page_margins=PageMargins(left=.2,right=.2,top=.35,bottom=.35,header=.1,footer=.1)
             ws.oddFooter.center.text="Page &P / &N"
             continue

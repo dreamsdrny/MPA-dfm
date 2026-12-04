@@ -109,7 +109,7 @@ class ManufacturingDialog:
 
     def _browse_layout(self):
         path = filedialog.askopenfilename(parent=self.win, title="选择 Gerber 或 ODB++ 资料",
-                                         filetypes=[("制造资料", "*.zip *.tgz *.tar.gz *.tar *.gbr *.art *.gtl *.gbl"),
+                                          filetypes=[("制造资料", "*.zip *.rar *.tgz *.tar.gz *.tar *.gbr *.art *.gtl *.gbl"),
                                                     ("所有文件", "*.*")])
         if path:
             self.step.set("")

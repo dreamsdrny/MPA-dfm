@@ -1,6 +1,8 @@
 """Source-neutral manufacturing inventory comparisons; never claims BRD identity."""
 from collections import defaultdict
 import math
+from src.domain.bom_scope import nonplacement_reason
+from src.domain.bom_association import associate_material, nonplacement_association
 
 
 def compare_components(expected,actual,*,label,complete=False):
@@ -12,31 +14,38 @@ def compare_components(expected,actual,*,label,complete=False):
         if row.get("refdes"):right[str(row["refdes"]).strip().upper()].append(row)
     rows=[]
     for ref in sorted(left.keys()|right.keys()):
-        a=left.get(ref,[]);b=right.get(ref,[]);notes=[];conflict=False
-        if len(a)>1 or len(b)>1:notes.append("位号重复，不选择首条作为已核实对象")
+        a=left.get(ref,[]);b=right.get(ref,[]);notes=[];conflict=False;coordinate_review=False
+        if len(a)==1 and nonplacement_reason(a[0]):
+            rows.append(dict(nonplacement_association(a[0]),item=label,supplied_records=a,manufacturing_records=b))
+            continue
+        obj=b[0] if len(b)==1 else {}
+        supplied=a[0] if len(a)==1 else {}
+        link=associate_material(supplied,obj)
+        duplicate = len(a)>1 or len(b)>1 or supplied.get("duplicate_refdes") is True
+        if duplicate:notes.append("位号重复，不选择首条作为已核实对象")
         elif not a:notes.append("制造清单存在，补充资料未列；核对DNP/机构件/版本")
-        elif not b:notes.append("补充资料存在，制造清单未列"+("（清单声明完整）" if complete else "（清单完整性未确认）"))
+        elif not b:
+            scope=nonplacement_reason(a[0])
+            notes.append(scope+"；不适用Layout贴装位号存在性检查" if scope else "补充资料存在，制造清单未列"+("（清单声明完整）" if complete else "（清单完整性未确认）"))
         else:
             first,second=a[0],b[0]
-            for field,title in (("footprint","封装"),("part_number","料号"),("side","面别")):
-                av=first.get(field);bv=second.get(field)
-                if not av or not bv:notes.append(title+"在一侧缺失，未核实")
-                elif str(av).strip().upper()!=str(bv).strip().upper():notes.append(title+"明确字段不一致");conflict=True
+            notes.extend(link["conflicts"]+link["verification_gaps"])
+            conflict=bool(link["conflicts"])
             if all(isinstance(r.get(k),(int,float)) and math.isfinite(r[k]) for r in (first,second) for k in ("x_mm","y_mm")):
                 gap=math.hypot(first["x_mm"]-second["x_mm"],first["y_mm"]-second["y_mm"])
                 notes.append(f"原始XY差 {gap:.6g} mm；仅比较未平移/镜像数值，不证明坐标配准")
-            notes.append("跨文件同版身份未经证明，不代替BRD身份或制造签核")
-            if "dnp" in first or "dnp" in second:
-                if first.get("dnp_explicit") is not True or second.get("dnp_explicit") is not True:
-                    notes.append("DNP未在两侧明确，未核实贴装状态")
-                elif first.get("dnp")!=second.get("dnp"):
-                    notes.append("DNP明确字段不一致");conflict=True
-        obj=b[0] if len(b)==1 else {}
-        supplied=a[0] if len(a)==1 else {}
-        rows.append(dict(refdes=ref,status="conflict" if conflict else "review",item=label,issues=notes,
-                         side=obj.get("side",""),x_mm=obj.get("x_mm"),y_mm=obj.get("y_mm"),
+                coordinate_review=True
+        status="conflict" if conflict else "review" if duplicate or len(a)!=1 or len(b)!=1 or link["verification_gaps"] or coordinate_review else "matched"
+        rows.append(dict(refdes=ref,status=status,item=label,issues=notes,
+                         **{k:v for k,v in link.items() if k!="conflicts"},
+                         refdes_status="ambiguous" if duplicate else "associated" if len(a)==len(b)==1 else "missing",
+                         source_identity_note="跨文件同版身份未经证明，不代替BRD身份或制造签核",
+                         side=obj.get("side",""),
                          supplied_x_mm=supplied.get("x_mm"),supplied_y_mm=supplied.get("y_mm"),supplied_side=supplied.get("side",""),
-                         footprint=obj.get("footprint",""),part_number=obj.get("part_number",""),
+                         footprint=obj.get("footprint",""),bom_footprint=supplied.get("footprint",""),
+                         part_number=supplied.get("part_number",""),cad_part_number=obj.get("part_number",""),
+                         manufacturer_part_number=supplied.get("manufacturer_part_number",""),
+                         source_row=supplied.get("source_row"),bom_side=supplied.get("side",""),
                          supplied_records=a,manufacturing_records=b))
     return rows
 

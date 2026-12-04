@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import zipfile
+import tarfile
 
 from src.adapters.gerber_export import gerber_files
 from src.infrastructure.archives import MAX_FILE_BYTES, InputContainer
@@ -15,7 +17,8 @@ def staged_gerbers(source):
         raise ValueError("Gerber 文件或目录不存在：" + str(path))
     with TemporaryDirectory(prefix="evan-gerber-input-") as temp:
         root = Path(temp)
-        if path.is_dir() or path.suffix.lower() in (".zip", ".tar", ".tgz", ".gz"):
+        if (path.is_dir() or path.suffix.lower() in (".zip", ".rar", ".tar", ".tgz", ".gz")
+                or zipfile.is_zipfile(path) or tarfile.is_tarfile(path)):
             with InputContainer(path) as container:
                 for name in container.names:
                     # InputContainer validates paths, links and decompression budgets.
@@ -27,7 +30,7 @@ def staged_gerbers(source):
         else:
             (root / path.name).write_bytes(read_bounded(path, MAX_FILE_BYTES))
         if not gerber_files(root):
-            raise ValueError("未找到 Gerber 文件。请选择 RS-274X/X2 文件、整套底片目录或 ZIP/TGZ 压缩包。")
+            raise ValueError("未找到 Gerber 文件。请选择 RS-274X/X2 文件、整套底片目录或 ZIP/RAR/TGZ 压缩包。")
         yield root
 
 

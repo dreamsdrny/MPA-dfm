@@ -4,6 +4,8 @@ No paths are opened here. Binding the inventory to the current BRD and checking
 source changes before/after comparison belong to application.smt_bom.
 """
 from collections import defaultdict
+from src.domain.bom_scope import nonplacement_reason
+from src.domain.bom_association import associate_material, nonplacement_association, association_graph
 
 
 def object_role(row):
@@ -37,7 +39,8 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
         properties[ref].append(prop)
         if ref in cad_by_ref:
             old = cad_by_ref[ref]
-            for field in ("part_number", "footprint", "side", "dnp", "object_role", "component_class"):
+            for field in ("part_number", "customer_part_number", "manufacturer_part_number", "manufacturer", "value",
+                          "footprint", "side", "dnp", "object_role", "component_class"):
                 value = prop.get(field)
                 if value is None or value == "":
                     continue
@@ -46,12 +49,12 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
                     cad_by_ref.pop(ref)
                     break
                 old[field] = value
-    bom_by_ref = {row["refdes"].upper(): row for row in bom["rows"]}
+    bom_by_ref = {row["refdes"].strip().upper(): row for row in bom["rows"] if row.get("refdes")}
     duplicate_bom = {str(ref).upper() for ref in bom.get("stats", {}).get("duplicate_refdes", [])}
     findings, association = [], []
-    def finding(rule, reason, ref="", status="review"):
+    def finding(rule, reason, ref="", status="review", category="资料完整性"):
         obj = cad_by_ref.get(ref.upper(), {})
-        findings.append(dict(rule=rule, label=rule, reason=reason, refdes=ref, status=status,
+        findings.append(dict(rule=rule, label=rule, reason=reason, refdes=ref, status=status, category=category,
             severity="high" if status == "fail" else "medium", side=obj.get("side", ""),
             x_mm=obj.get("x_mm"), y_mm=obj.get("y_mm"), source=bom["input_fingerprints"][0]["path"]))
     if not cad_by_ref:
@@ -66,6 +69,12 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
         field_states = {}
         conflicts = []
         role = object_role(row)
+        nonplacement = nonplacement_reason(row)
+        if nonplacement:
+            association.append(nonplacement_association(row))
+            continue
+        link = associate_material(row, obj)
+        field_states = link["field_states"]
         if row.get("quantity_state") in ("invalid", "conflict"):
             conflicts.append("BOM数量与该行展开位号不一致或数量无效")
         elif row.get("quantity_column_present") and row.get("quantity_state") == "missing":
@@ -83,44 +92,28 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
                 errors.append("BOM 位号未在当前BRD器件清单找到；需核对版本/非贴装对象，缺提取不当作器件不存在")
         else:
             if not inventory_complete:
-                errors.append(inventory_reason)
-            for field, label in (("footprint", "封装"), ("side", "面别"), ("part_number", "料号")):
-                if not row.get(field) or not obj.get(field):
-                    field_states[field] = "missing"
-                    errors.append(label + "在BOM或BRD缺失，未核实")
-                elif str(row[field]).strip().upper() != str(obj[field]).strip().upper():
-                    field_states[field] = "conflict"
-                    if _special(row) or _special(obj):
-                        errors.append(label+"与BRD特殊对象属性不同，需核实适用性，不自动当普通器件Layout错误")
-                    else:
-                        conflicts.append(label + "与 BRD 冲突")
-                else:
-                    field_states[field] = "confirmed"
-            if row.get("dnp_explicit") is not True or type(row.get("dnp")) is not bool:
-                errors.append("DNP 未明确，不能默认贴装状态")
-                field_states["dnp"] = "missing"
-            elif type(obj.get("dnp")) is not bool or obj.get("dnp_explicit") is False:
-                errors.append("BRD DNP未明确，未核实贴装状态")
-                field_states["dnp"] = "missing"
-            elif obj["dnp"] != row["dnp"]:
-                conflicts.append("DNP与 BRD 冲突")
-                field_states["dnp"] = "conflict"
+                errors.append(inventory_reason or "BRD器件清单完整性未确认")
+            errors.extend(link["verification_gaps"])
+            if _special(row) or _special(obj):
+                errors.extend(message+"；特殊对象需核实适用性" for message in link["conflicts"])
             else:
-                field_states["dnp"] = "confirmed"
+                conflicts.extend(link["conflicts"])
         for error in errors:
-            finding("BOM/BRD 一致性", error, ref, "review")
+            finding("BOM/BRD 待验证", error, ref, "review", "资料完整性")
         for conflict in conflicts:
-            finding("BOM/BRD 一致性", conflict, ref, "fail")
+            finding("BOM/BRD 明确冲突", conflict, ref, "fail", "明确冲突")
         errors += conflicts
-        association.append(dict(refdes=row["refdes"], side=row.get("side", ""), bom_side=row.get("side", ""), brd_side=(obj or {}).get("side", ""), cad_side=(obj or {}).get("side", ""),
-            footprint=row.get("footprint"), part_number=row.get("part_number"),
+        association.append(dict(refdes=row["refdes"], side=(obj or {}).get("side", ""), bom_side=row.get("side", ""), brd_side=(obj or {}).get("side", ""), cad_side=(obj or {}).get("side", ""),
+            footprint=(obj or {}).get("footprint", ""), bom_footprint=row.get("footprint", ""), part_number=row.get("part_number"),
             dnp=row.get("dnp") if row.get("dnp_explicit") else None,
-            status="conflict" if conflicts or ref in duplicates or ref in duplicate_bom else "review" if errors else "dnp" if row.get("dnp") is True else "matched", issues=errors,
-            object_role=role,
+            status="conflict" if conflicts or ref in duplicates or ref in duplicate_bom else "review" if errors else "dnp" if row.get("dnp") is True and field_states["dnp"]=="confirmed" else "matched", issues=errors,
+            object_role=role, refdes_status="ambiguous" if ref in duplicates or ref in duplicate_bom else "associated" if obj else "missing",
+            **{key:deepcopy_rows(value) for key,value in link.items() if key not in ("conflicts", "field_states")},
              field_states=field_states, brd_records=deepcopy_rows(cad_records.get(ref, [])), cad_records=deepcopy_rows(cad_records.get(ref, [])),
              brd_property_records=deepcopy_rows(properties.get(ref, [])),
             sourcing_role=row.get("sourcing_role", ""), manufacturer_part_number=row.get("manufacturer_part_number", ""),
             source_row=row.get("source_row"),sourcing_marker=row.get("sourcing_marker"),sourcing_marker_column=row.get("sourcing_marker_column"),alternatives=row.get("alternatives", [])))
+    association.extend(nonplacement_association(row) for row in bom.get("nonplacement_rows", []))
     for ref in sorted(set(cad_by_ref) - set(bom_by_ref)):
         obj=cad_by_ref[ref]
         role = object_role(obj)
@@ -128,11 +121,12 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
         finding("BRD 位号未列入 BOM", "需核对 DNP/机构件/定位标记，不自动删除器件；分类："+role, ref,
                 "fail" if inventory_complete and fitted else "review")
         association.append(dict(refdes=obj["refdes"], side=obj.get("side", ""), footprint=obj.get("footprint", ""),
-            part_number=obj.get("part_number", ""), brd_side=obj.get("side", ""), bom_side="", dnp=None, status="brd_only", object_role=role, issues=["BRD 位号未列入 BOM"]))
+            part_number=obj.get("part_number", ""), brd_side=obj.get("side", ""), bom_side="", dnp=None, status="brd_only", object_role=role,
+            **associate_material({}, obj), issues=["BRD 位号未列入 BOM"]))
     packages = defaultdict(set)
     refs = defaultdict(list)
     for row in bom["rows"]:
-        if not _special(row) and row.get("part_number") and row.get("footprint"):
+        if not _special(row) and not nonplacement_reason(row) and row.get("part_number") and row.get("footprint"):
             key = row["part_number"].strip().upper()
             packages[key].add(row["footprint"].strip().upper())
             refs[key].append(row["refdes"])
@@ -142,7 +136,7 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
     cad_packages=defaultdict(set)
     cad_refs=defaultdict(list)
     for ref,obj in cad_by_ref.items():
-        if _special(obj) or _special(bom_by_ref.get(ref, {})):
+        if _special(obj) or _special(bom_by_ref.get(ref, {})) or nonplacement_reason(bom_by_ref.get(ref, {})):
             continue
         pn=obj.get("part_number") or bom_by_ref.get(ref,{}).get("part_number")
         if pn and obj.get("footprint"):
@@ -166,7 +160,13 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
             finding("BOM 数量与展开位号", f"第{row['source_row']}行：数量 {row['raw_quantity']}，展开位号 {row['expanded_count']} 个", status="fail")
     for ref in sorted(duplicate_bom):
         finding("BOM 位号重复", "同一位号重复用料，需修正；明确主/副替代料不计为重复", ref, "fail")
+    applicable_rows = [r for r in association if r.get("placement_applicable", True) and r.get("status") != "brd_only"]
     return dict(path=bom["input_fingerprints"][0]["path"], rows=association, findings=findings,
+                 association_graph=association_graph(association,bom["input_fingerprints"][0]["path"]),
+                 placement_total=len(applicable_rows), nonplacement_total=sum(r["status"] == "not_applicable" for r in association),
+                 refdes_matched=sum(r.get("refdes_status") == "associated" for r in applicable_rows),
+                 material_verified=sum(r.get("verification", {}).get("material") == "confirmed" for r in applicable_rows),
+                 physical_verified=0, matching_scope="matched仅表示位号及已提供字段无冲突；料号、装配状态和物理兼容性分别记录，不等于制造放行",
                 alternate_records=sum(len(r.get("alternatives",[])) for r in association),
                 total=len(bom["rows"]), matched=sum(r["status"] == "matched" for r in association),
                   dnp=sum(r["status"] == "dnp" for r in association), brd_total=len(cad_records), cad_total=len(cad_records),

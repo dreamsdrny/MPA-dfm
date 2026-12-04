@@ -48,6 +48,8 @@ def choose_report(parent, available, source="", preferred="dfm"):
         ext = fmt.get(); kind = scope.get()
         sheets = [title for title, var in sheet_vars.items() if var.get()]
         name, directory = default_report_name(source, kind, ext)
+        from src.application.reports import delivery_report_name
+        if kind in ("pcb","dfm"):name=delivery_report_name(source,ext)
         options = dict(parent=win, title="保存 " + REPORT_LABELS[kind], defaultextension=ext,
                        initialfile=name, filetypes=[(REPORT_FORMATS[ext], "*" + ext)])
         if directory: options["initialdir"] = directory

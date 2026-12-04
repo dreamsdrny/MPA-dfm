@@ -12,6 +12,11 @@ def main(argv=None):
     parser.add_argument("--license")
     parser.add_argument("--check-qt")
     parser.add_argument("--check-deployment")
+    parser.add_argument("--check-joint")
+    parser.add_argument("--check-bom")
+    parser.add_argument("--bom")
+    parser.add_argument("--native-snapshot")
+    parser.add_argument("--odb-inventory")
     args=parser.parse_args(argv)
     from PySide6.QtWidgets import QApplication,QMessageBox
     app=QApplication.instance() or QApplication([sys.argv[0]])
@@ -21,10 +26,10 @@ def main(argv=None):
     try:
         context=prepare_startup(license_path=args.license,ui_backend="qt")
     except (OSError,ValueError) as exc:
-        if args.check_qt or args.check_deployment:
+        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom:
             from src.application.qt_settings import save_diagnostic
             from pathlib import Path
-            output=Path(args.check_qt or args.check_deployment)
+            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom)
             output.parent.mkdir(parents=True,exist_ok=True)
             save_diagnostic(output,dict(valid=False,error=str(exc)))
             return 1
@@ -42,6 +47,23 @@ def main(argv=None):
     if args.check_qt:
         from src.ui.qt_diagnostic import check_qt
         result=check_qt(args.check_qt,context)
+        return 0 if result["valid"] else 1
+    if args.check_joint:
+        from src.application.joint_diagnostic import joint_acceptance
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=joint_acceptance()
+        output=Path(args.check_joint);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
+        return 0 if result["valid"] else 1
+    if args.check_bom:
+        from src.application.bom_link_diagnostic import check_bom_links
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_bom_links(bom_path=args.bom or "",native_snapshot=args.native_snapshot or "",
+                               odb_path=args.odb_inventory or "",step=args.step)
+        output=Path(args.check_bom);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
         return 0 if result["valid"] else 1
     from src.ui.qt_workbench import QtWorkbench
     window=QtWorkbench(context)

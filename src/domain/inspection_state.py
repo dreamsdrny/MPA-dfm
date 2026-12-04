@@ -174,15 +174,15 @@ def reconcile_inspections(result):
             if coverage.get("missing_items"):
                 blockers.append("关键输入缺失：" + "、".join(coverage["missing_items"]))
             continue
-        if text.startswith("参数覆盖率 "):
-            if coverage.get("ratio", 0) < .6:
-                blockers.append(f"数据可用率 {coverage.get('ratio', 0):.0%} 低于 60%，仍需补充；不代表算法覆盖率")
+        if text.startswith(("参数覆盖率 ","数据可用率 ")) and coverage.get("total"):
             continue
         if text.startswith("YAML 能力项缺数据 "):
             if cap.get("missing") or cap.get("unmapped"):
                 blockers.append(f"YAML 能力项未获取 {cap.get('missing', 0)} 项，未接入 {cap.get('unmapped', 0)} 项，需确认适用性")
             continue
         blockers.append(text)
+    if coverage.get("total") and coverage.get("ratio",0)<.6:
+        blockers.append(f"数据可用率 {coverage.get('ratio', 0):.0%}（{coverage.get('checked',0)}/{coverage['total']}项关键输入）低于 60%，仍需补充；不代表算法覆盖率")
     # Never lose a partial-scope barrier even if all inputs were obtained.
     if any(state["phase"] == "partial" for state in states):
         blockers.append("检查项存在部分检查范围，满足局部范围不代表全板通过")

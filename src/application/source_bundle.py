@@ -12,6 +12,10 @@ def is_odb_source(path):
     import zipfile
     import tarfile
     path = Path(path)
+    if path.suffix.lower()==".rar":
+        from src.infrastructure.archives import InputContainer
+        with InputContainer(path) as container:
+            return any(n.lower().endswith(("matrix/matrix","matrix/matrix.gz","matrix/matrix.z")) for n in container.names)
     if path.is_dir():
         return any((path / name).is_file() or any(p.is_file() for p in path.glob("*/"+name)) for name in ("matrix/matrix","matrix/matrix.gz","matrix/matrix.Z"))
     if zipfile.is_zipfile(path):
@@ -96,16 +100,30 @@ def attach_bom(result, path, design=None, odb_path="", odb_step=None, *, bom=Non
     for row in analysis["findings"]:
         result.setdefault("items", []).append(dict(category="BOM 资料核对", item=row["rule"], field="bom_consistency",
             source="BOM", status="fail" if row["status"] == "fail" else "warn_limit", design=None, capability=None,
-            unit="", message=(row.get("refdes", "") + " · " + row["reason"]).strip(" ·"), note=row["source"]))
+            unit="", message=(row.get("refdes", "") + " · " + row["reason"]).strip(" ·"), note=row["source"],
+            refdes=row.get("refdes", ""), x_mm=row.get("x_mm"), y_mm=row.get("y_mm"), side=row.get("side", "")))
         from src.dfm_rules import make_issue
         issue = make_issue(f"BOM-{len(result.get('issues', [])) + 1}", "BOM资料核对", row["rule"],
             "高" if row["status"] == "fail" else "中", row["reason"], count=1,
             note="位号：" + row.get("refdes", "") + "；来源：" + row["source"])
         issue.update(status=row["status"], refdes=row.get("refdes", ""), source_detail=row["source"])
+        from src.domain.finding_identity import identity, tag_finding
+        # Different BOM reasons must not collapse into a single misleading
+        # first-description group; keep explicit membership even without XY.
+        point=tag_finding(dict(row, item=row["rule"],field="bom_consistency",unit="",
+            rule_id=identity("rule-",[row["rule"],row["reason"],row["status"]]),
+            x_mm=row.get("x_mm"),y_mm=row.get("y_mm"),note=row["reason"],
+            coordinate_system="brd",coordinate_frame_id="native-brd",coordinate_source=analysis.get("input_brd", ""),measured=None,required=None))
+        result.setdefault("problem_locations",[]).append(point)
+        issue.update(rule_id=point["rule_id"],member_ids=[point["finding_id"]],picture=False,
+            suggestion="核对所列位号、BOM物料用途、DNP和各来源完整性；分别查看BRD与ODB++核对结果，不凭缺提取判漏件")
         result.setdefault("issues", []).append(issue)
+    result.setdefault("items", []).append(dict(category="BOM关联范围", item="BOM位号/物料/物理模型分层核对", field="bom_association_scope",
+        source="BOM", status="info", design=analysis["refdes_matched"], capability=None, unit="count",
+        message=f"Layout范围{analysis['placement_total']}个，位号关联{analysis['refdes_matched']}个，非贴装物料{analysis['nonplacement_total']}条；料号、装配状态及物理兼容性见逐项核对，不以缺少可选列判冲突"))
     result.setdefault("geometry_coverage", []).append(dict(rule="bom_brd_identity", status="partial" if analysis["brd_total"] else "missing",
-        checked=analysis["matched"], note=f"BOM {analysis['total']} 位号 / BRD {analysis['brd_total']} 器件；仅核对当前.brd，不以ODB++替代",
-        required_data="当前BRD成功提取的器件位号/封装/料号/面别；未知属性待复核"))
+        checked=analysis["refdes_matched"], note=f"BOM Layout范围 {analysis['placement_total']} / BRD {analysis['brd_total']}；仅核对当前.brd；位号关联无需Gerber",
+        required_data="物料身份、装配状态和物理模型独立验证；BOM可不含封装/面别/坐标/DNP列"))
     result.setdefault("release_blockers", []).append("BOM核对不证明完整装配几何或制造放行")
     result.setdefault("input_fingerprints", []).extend(bom["input_fingerprints"])
     result["input_fingerprints"].extend(analysis["brd_input_fingerprints"])

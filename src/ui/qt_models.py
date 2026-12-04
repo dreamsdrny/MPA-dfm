@@ -38,7 +38,8 @@ class RecordModel(QAbstractTableModel):
             if key=="status":
                 return {"info":"信息 / 未判定","warn_limit":"候选 / 临界需复核","review":"需复核",
                         "pass":"满足当前范围","fail":"不符合","measured":"已量测","missing":"缺资料",
-                        "partial":"部分范围","incomplete":"未完成"}.get(value,str(value))
+                        "partial":"部分范围","incomplete":"未完成","matched":"位号/已提供字段无冲突",
+                        "not_applicable":"不适用","conflict":"明确冲突","dnp":"明确DNP一致"}.get(value,str(value))
             return str(value)
         if role==Qt.ItemDataRole.ForegroundRole and key in ("status","verdict","phase"):
             return QColor({"fail":"#b91c1c","warn_limit":"#b45309","review":"#b45309","pass":"#15803d"}.get(value,"#334155"))

@@ -309,4 +309,5 @@ def parse_features(text, profile=False, symbols_external=None):
     if declared and (len(set(declared)) != 1 or int(declared[0]) != feature_count):
         warnings.append(f"ODB++ F 图元数声明与实读不一致: {declared} / {feature_count}")
     return dict(geometry=solid, feature_count=feature_count, records=records, record_counts=counts,
+                original_unit="mm" if scale == 1 else "inch" if scale == 25.4 else str(scale),
                 status="partial" if warnings else "parsed", warnings=warnings)

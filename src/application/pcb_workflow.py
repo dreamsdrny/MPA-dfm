@@ -144,6 +144,9 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
                 design=None, capability=None, unit="", field="", source="extracta", message=warning))
         if any(row.get("thickness_basis") == "design_stackup" for row in design.get("stackup", [])):
             result.setdefault("release_blockers", []).append("铜厚使用 BRD 叠构设计值，需与板厂成品铜厚核对；不等于实测制造放行")
+    if native is not None:
+        from src.application.hole_wall_spacing import attach_native_hole_spacing
+        attach_native_hole_spacing(result, native, design, request.geometry_options)
     from src.domain.inspection_state import reconcile_inspections
     reconcile_inspections(result)
     finalize_verdict(result, geometry={"geometry_complete": result.get("geometry_complete", False)})

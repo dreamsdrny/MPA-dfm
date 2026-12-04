@@ -43,6 +43,10 @@ def _brd_inventory(design):
     if not isinstance(native.get("components"), list) or any(not isinstance(r, dict) for r in native["components"]):
         return {}, sources, False, "BRD原生器件清单格式无效"
     complete = native.get("components_complete") is True
+    if isinstance(native.get("component_inventory"),list):
+        if any(not isinstance(r,dict) for r in native["component_inventory"]):
+            return {},sources,False,"BRD原生完整位号清单格式无效"
+        native=dict(native,components=native["component_inventory"])
     return native, sources, complete, "" if complete else "BRD器件提取不完整或完整性未确认，不能确认全量位号"
 
 

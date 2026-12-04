@@ -152,7 +152,12 @@ def attach_locations(result, brd_path="", files=(), design_unit="", extra_dirs=(
                     location_status="待补几何/坐标", measured=item.get("design"),
                     capability=item.get("capability"), unit=item.get("unit", ""),
                     brd_unit=unit or "未知", note="板级参数/约束不能指向唯一对象；需 Allegro DRC/CAM 几何核对")
-        match = located.get(field, {})
+        if field in ("bom_consistency", "manufacturing_bom", "bom_quantity", "bom_duplicate_refdes"):
+            # Different BOM findings share a field but not an instance identity.
+            match = next(iter(pick.locate_failures({**result, "items":[item]}, inventory)), {})
+            base.update(refdes=item.get("refdes", ""), location_status="无唯一板上位置；不要求Gerber")
+        else:
+            match = located.get(field, {})
         points = match.get("coords", [])
         if points:
             base["note"] = match["note"] + "；保留导出原点；焊盘栈名推算尺寸需核对实际 padstack"

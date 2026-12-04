@@ -1,4 +1,4 @@
-"""Manufacturing/BOM import, version verification and object-analysis use cases."""
+"""Layout 相关文件需要的Bom 资料和版本验证的对象和分析具体的场景."""
 from dataclasses import dataclass
 
 from src.application import engines as analysis

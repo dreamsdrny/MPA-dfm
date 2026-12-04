@@ -107,7 +107,13 @@ def parse_odb(path, step=None, object_checks_only=False):
     return isolated_call(__name__,"_parse_odb",(path,step,object_checks_only),timeout=240)
 
 
-def _parse_odb(path,step=None,object_checks_only=False):
+def read_odb_inventory(path, step=None):
+    """Read CMP/PRP/PKG only; BOM identity does not require CAM film geometry."""
+    from src.infrastructure.isolated import isolated_call
+    return isolated_call(__name__, "_parse_odb", (path, step, False, True), timeout=120)
+
+
+def _parse_odb(path,step=None,object_checks_only=False,inventory_only=False):
     from src.design_inputs.odb_features import parse_features
     with InputContainer(path) as container:
         roots = {name[:-len("matrix/matrix")] for name in container.names
@@ -157,7 +163,7 @@ def _parse_odb(path,step=None,object_checks_only=False):
                       selected_step=selected, layers=layer_paths, layer_definitions=layer_defs,
                       component_records=[], components_available=False, films=[], warnings=[],
                        geometry_complete=False, component_complete=True)
-        result["render_scope"] = "outer_object_layers" if object_checks_only else "all_supported_layers"
+        result["render_scope"] = "component_inventory_only" if inventory_only else "outer_object_layers" if object_checks_only else "all_supported_layers"
         if selected is None:
             result["status"] = "needs_step"
             result["warnings"].append("ODB++ 有多个 step，请明确选择单板/拼板，不自动混合位号")
@@ -230,6 +236,8 @@ def _parse_odb(path,step=None,object_checks_only=False):
                     result["warnings"].append(f"{name}: 缺 components 文件，器件覆盖不完整")
                     result["component_complete"] = False
                 continue
+            if inventory_only:
+                continue
             feature_file = container.find(layer_prefix + "features")
             if not feature_file:
                 continue
@@ -267,7 +275,7 @@ def _parse_odb(path,step=None,object_checks_only=False):
         if not layer_defs:
             result["warnings"].append("matrix 未解析到 LAYER 定义，仅保留结构清单")
         profile = container.find(step_prefix + "profile")
-        if profile:
+        if profile and not inventory_only:
             try:
                 geometry = parse_features(container.text(profile), profile=True, symbols_external=user_symbol)
                 shape = geometry["geometry"]
@@ -301,5 +309,5 @@ def _parse_odb(path,step=None,object_checks_only=False):
         if not result["components_available"]:
             result["warnings"].append("所选 ODB++ step 无可用 CMP 器件，不能凭铜图形推测位号")
             result["component_complete"] = False
-        result["warnings"].append("ODB++ 对象/FID 子集导入；未完成完整网络跨层 DRC、全部符号/工艺及 step-repeat，不作为完整几何 DFM 放行")
+        result["warnings"].append("仅器件清单读取；未执行CAM/Gerber几何，不证明物理兼容或制造放行" if inventory_only else "ODB++ 对象/FID 子集导入；未完成完整网络跨层 DRC、全部符号/工艺及 step-repeat，不作为完整几何 DFM 放行")
         return result

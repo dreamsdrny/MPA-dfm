@@ -531,7 +531,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
         if self._pcb_inputs_busy():
             return
         path = filedialog.askopenfilename(parent=self.win, title="导入 PCB 资料：BRD / Gerber / 压缩包",
-            filetypes=[("PCB 资料", "*.brd *.art *.gbr *.ger *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.zip *.tgz *.gz"),
+            filetypes=[("PCB 资料", "*.brd *.art *.gbr *.ger *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.zip *.rar *.tgz *.gz"),
                        ("所有文件", "*.*")])
         if not path:
             return
@@ -1128,7 +1128,7 @@ class DFMDialog(WorkspacePages, SourceBundleControls, BRDAutoFlow):
     def _import_viewer(self, kind):
         if kind == "gerber":
             path = filedialog.askopenfilename(parent=self.win, title="选择 Gerber 文件 / 压缩包（查看器）",
-                filetypes=[("Gerber / 压缩包", "*.gbr *.ger *.gerber *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.zip *.tgz *.tar *.gz"),
+                filetypes=[("Gerber / 压缩包", "*.gbr *.ger *.gerber *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.zip *.rar *.tgz *.tar *.gz"),
                            ("所有文件", "*.*")]) or filedialog.askdirectory(parent=self.win, title="或选择 Gerber 目录（查看器）")
         else:
             path = filedialog.askopenfilename(parent=self.win, title="选择 ODB++ 归档（查看器）",

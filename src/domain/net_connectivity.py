@@ -76,7 +76,8 @@ def check_connectivity(films, terminals=(), barrels=(), logical_nets=None, *, de
                             gaps.append(layer+"存在仅点接触铜；连接可靠性需复核")
             if film.get("status") not in (None,"parsed"):
                 gaps.append(layer+"含未完整解析图元")
-            for feature,shape in surviving_features(film):
+            attributed = any(r.get("net") and r.get("polarity") == "P" for r in film.get("records", []))
+            for feature,shape in surviving_features(film, lambda r: bool(r.get("net"))) if attributed else ():
                 if not feature.get("net"):
                     continue
                 for index in trees[layer].query(shape,predicate="intersects"):

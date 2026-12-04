@@ -151,8 +151,11 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
             p, q = nearest_points(a["geometry"], b["geometry"])
             minimum(first, Point((p.x+q.x)/2, (p.y+q.y)/2), "Excellon 不同网络通孔孔壁间距",
                     "gerber_pth_spacing", a["geometry"].distance(b["geometry"]), required,
-                    f"孔索引 {a['index']}/{b['index']}；网络 {a['net']}/{b['net']}；同版本显式孔网络资料",
-                    other_source=second["path"])
+                     f"孔索引 {a['index']}/{b['index']}；网络 {a['net']}/{b['net']}；同版本显式孔网络资料",
+                     other_source=second["path"], start_layer=1, end_layer=count,
+                     hole_span=f"L1–L{count}（{count}铜层通孔）", net=a["net"], other_net=b["net"],
+                     object_id=a.get("id",a["index"]), other_object_id=b.get("id",b["index"]),
+                     witness_mm=[[p.x,p.y],[q.x,q.y]], witness_layers=["through-hole-wall"])
     covered("different_net_hole_spacing", "partial" if eligible and required is not None else "missing",
             f"有网络/对齐/跨度的孔 {len(eligible)} 个；未覆盖盲埋孔专用能力", "逐孔 nets 索引映射 + 孔跨度/对齐 + 叠构 + 板厂孔壁间距",
             missing=holes_missing)

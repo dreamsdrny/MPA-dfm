@@ -219,6 +219,10 @@ def _items_to_issues(items: List[dict]) -> List[dict]:
             "inspection_phase", "inspection_verdict", "decision_scope", "source", "source_detail", "rule_source",
             "rule_sha256", "capability_path", "capability_paths", "comparison") if key in it})
         issues[-1]["layer"] = it.get("layer", "")
+        if it.get("field")=="pth_to_pth_spacing":
+            issues[-1].update(measurement_basis="design_constraint",picture=False,
+                note=(note+"；此值为BRD约束设置，非孔壁实测；实际孔对、跨度及尺寸图见几何实测项，未取得时不生成虚构截图"),
+                suggestion="核对BRD孔间距约束与板厂CAF能力；实际孔对是否不足必须由同源孔壁测量判定，不凭约束值判缺陷")
         issues[-1].setdefault("rule_id", identity("rule-", it.get("field") or it.get("capability_path") or
             re.sub(r"\s+", " ", LAYER_TOKEN.sub(" ", it.get("item", ""))).strip()))
         issues[-1]["issue_id"] = identity("issue-", [issues[-1]["rule_id"], value_key(required),

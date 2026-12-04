@@ -47,6 +47,26 @@ def _append(ws,values):
     for cell in ws[ws.max_row]:
         if isinstance(cell.value,str):cell.data_type="s"
         cell.alignment=Alignment(vertical="top",wrap_text=True)
+        cell.font=Font(name="Microsoft YaHei",size=11)
+
+
+def _record(ws,values):
+    """Bound wrapped evidence rows below Excel's 409pt height ceiling."""
+    from src.excel_layout import wrapped_lines
+    from openpyxl.utils import get_column_letter
+    parts=[]
+    for index,value in enumerate(values,1):
+        chunks=[];chunk=""
+        width=ws.column_dimensions[get_column_letter(index)].width
+        for char in str(value) if isinstance(value,str) else "":
+            if chunk and wrapped_lines(chunk+char,max(4,width*.82))>17:
+                chunks.append(chunk);chunk=""
+            chunk+=char
+        parts.append(chunks+[chunk] if isinstance(value,str) else [value])
+    for offset in range(max(map(len,parts),default=1)):
+        row=[chunks[offset] if offset<len(chunks) else None for chunks in parts]
+        if offset:row[0]="依据（续）"
+        _append(ws,row)
 
 
 def review_entries(pcb=None,smt=None):
@@ -87,7 +107,9 @@ def _image(ws,row,column,stream,width,height):
     picture=ExcelImage(io.BytesIO(stream.getvalue()));picture.width=width;picture.height=height
     ws.add_image(picture,f"{ws.cell(row,column).column_letter}{row}")
     ws._issue_picture_rows=getattr(ws,"_issue_picture_rows",[])+[(picture,row,column)]
-    ws.row_dimensions[row].height=max(ws.row_dimensions[row].height or 24,height*.75+12)
+    # Excel's printer rounds cell heights independently of drawing anchors.
+    # Leave a print-safe gutter so the first evidence line cannot meet an image.
+    ws.row_dimensions[row].height=max(ws.row_dimensions[row].height or 24,height*.75+42)
 
 
 def _readable_text(ws,label,text):
@@ -99,9 +121,9 @@ def _readable_text(ws,label,text):
         ws.row_dimensions[ws.max_row].height=64
 
 
-def _render(context,entry,mode):
+def _render(context,entry,mode,size=(600,360)):
     if entry.get("picture") is False:return None,"无对象坐标/实测轮廓，不生成图片"
-    try:return context.render(entry,mode=mode,size=(600,360))
+    try:return context.render(entry,mode=mode,size=size)
     except (OSError,ValueError,TypeError,ArithmeticError) as exc:return None,"图片未生成："+str(exc)
 
 
@@ -110,6 +132,9 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
     if kind not in ("pcb","smt","dfm"):raise ValueError("未知评审报告类型")
     if kind in ("pcb","dfm") and not pcb:raise ValueError("缺少PCB分析结果")
     if kind in ("smt","dfm") and not smt:raise ValueError("缺少SMT分析结果")
+    if (board_meta or {}).get("report_style") in ("delivery_v2","delivery_v3"):
+        from src.adapters.delivery_report import build_delivery_workbook
+        return build_delivery_workbook(kind,pcb,smt,board_meta)
     meta=board_meta or {};layout=meta.get("report_layout","concise")
     if layout not in ("concise","detailed"):raise ValueError("评审报告模式需为concise或detailed")
     # Review layouts are slim unless the caller explicitly asks for more.
@@ -169,6 +194,9 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
     elif gaps:
         _append(cover,["资料提示","未输出 %d 类；如需查看请勾选“检查范围与缺口”" % len(gaps)])
     context=IssuePictureContext(pcb,smt);context_limit=MAX_REVIEW_IMAGES
+    if content["manufacturing_bom"]:
+        from src.adapters.bom_association_report import append_bom_associations
+        append_bom_associations(wb,pcb,smt)
     for label,records,headers,keys,flag in (
         ("制造BOM核对",(pcb or {}).get("manufacturing_bom_analysis",{}).get("rows",[]),["位号","状态","面别","封装","料号","差异/范围"],("refdes","status","side","footprint","part_number","issues"),"manufacturing_bom"),
         ("器件坐标核对",(pcb or {}).get("placement_comparison",[]),["位号","状态","导入X mm","导入Y mm","制造X mm","制造Y mm","差异/范围"],("refdes","status","supplied_x_mm","supplied_y_mm","x_mm","y_mm","issues"),"placement"),
@@ -179,6 +207,9 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
             for record in records:_append(page,[record.get(key) for key in keys])
     for source in (pcb or {}).get("placement_inventories",[]):
         _append(cover,["PCB坐标来源",source["source"]+"；"+source["scope"]])
+    if (pcb or {}).get("manufacturing_bom_analysis"):
+        bom=(pcb or {})["manufacturing_bom_analysis"]
+        _append(cover,["BOM制造核对来源",str(bom.get("inventory_kind"))+"；"+str(bom.get("comparison_source",""))+"；"+str(bom.get("scope",""))])
     if not content["issue_details"]:
         _append(cover,["问题明细","未输出（按报告内容选择）"])
     image_count=0
@@ -198,10 +229,14 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
         detail=_sheet(wb,name,["序号","器件号","引脚","关联器件","关联引脚","层 / 面","X mm","Y mm","实测","要求","单位","依据 / 图片状态"],
                       [8,18,12,18,12,20,13,13,16,16,12,65])
         for index,member in enumerate(members,1):
-            _append(detail,[index,member.get("refdes"),member.get("pin"),member.get("other_refdes"),member.get("other_pin"),
-                member.get("layer") or member.get("side"),finite(member.get("x_mm")),finite(member.get("y_mm")),
+            evidence="\n".join(str(member[k]) for k in ("source","reason","note","comparison_source") if member.get(k))
+            if member.get("measurement_basis")=="round_hole_wall":
+                evidence+=(f"\n孔 {member.get('object_id')} [{member.get('net')}] / {member.get('other_object_id')} [{member.get('other_net')}]"
+                    f"\n图片：本页定位/孔壁净距尺寸图；孔径/中心坐标保留在完整快照")
+            _record(detail,[index,member.get("refdes"),member.get("pin"),member.get("other_refdes"),member.get("other_pin"),
+                member.get("hole_span") or member.get("layer") or member.get("side"),finite(member.get("x_mm")),finite(member.get("y_mm")),
                 member.get("measured",member.get("actual")),member.get("applied_limit",member.get("required",member.get("capability",member.get("requirement")))),
-                member.get("unit"),"\n".join(str(member[k]) for k in ("source","reason","note") if member.get(k))])
+                member.get("unit"),evidence])
         detail.auto_filter.ref=f"A1:L{detail.max_row}"
         if summary is not None:
             _append(detail,["返回汇总"]);detail.cell(detail.max_row,1).hyperlink=f"#'Issue summary'!I{number+1}"
@@ -235,7 +270,9 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
             elif gallery_index==1 and summary is not None:summary.cell(number+1,3,"图片未获取，原因见明细")
             _readable_text(detail,"问题描述",entry.get("description"))
             _readable_text(detail,"工程建议",entry.get("suggestion") or "需工程确认；不生成虚构改善图")
-            if image_row>detail._review_gallery_start:detail.row_breaks.append(Break(id=header-1))
+            # The first gallery belongs with its measurements, not on a mostly
+            # empty second page. Only subsequent detailed galleries force breaks.
+            if gallery_index>1:detail.row_breaks.append(Break(id=header-1))
         if layout=="concise" and len(members)>1:_append(detail,["简洁模式",f"本类其余 {len(members)-1} 个位置已完整列在表格；选择详细模式可生成逐位置双图"])
     if summary is not None and not actionable:
         _append(summary,[0,"本报告未输出问题","",

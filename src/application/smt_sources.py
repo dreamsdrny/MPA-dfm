@@ -154,7 +154,8 @@ def build_smt_sources(design, pcb_result=None, bom_path="", gerber_dir="", outpu
         associations.append(dict(refdes=ref, side=side, status="conflict" if conflicts else "matched" if b else "brd_only", issues=conflicts,
                                  boundary=row.get("boundary"), category=row.get("category"), height_mm=row.get("height_mm"), footprint=placement.get("footprint")))
         data["components"].append(row)
-    extras = sorted(set(bom_map) - observed)
+    from src.domain.bom_scope import nonplacement_reason
+    extras = sorted(ref for ref in set(bom_map) - observed if not nonplacement_reason(bom_map[ref]))
     if extras:
         errors.append("BOM 存在 BRD 无位号：" + ", ".join(extras[:30]))
         side_complete = {s: False for s in side_complete}

@@ -249,6 +249,7 @@ class QtWorkbench(QMainWindow):
         self.options={}
         self.brd_settings=dict(editor_path="",odb_exporter="")
         self.supplements=[];self.view_models=[]
+        self.batch_mode=False
         self.network_windows=[]
         self.close_requested=False
         self.setWindowTitle("MPA · PCB/SMT工作台")
@@ -257,6 +258,10 @@ class QtWorkbench(QMainWindow):
         self.notices_action=about_menu.addAction("第三方许可…")
         self.notices_action.setStatusTip("查看随程序分发的第三方组件版本与许可全文")
         self.notices_action.triggered.connect(self.show_notices)
+        inputs_menu=self.menuBar().addMenu("资料")
+        inputs_menu.addAction("新建资料集（清空当前导入）",self.new_source_set)
+        inputs_menu.addAction("导出联合分析身份/配准合同模板…",self.save_joint_contract)
+        inputs_menu.addAction("导入联合分析身份/配准合同…",self.browse_joint_contract)
         self.resize(1360,880)
         self.setMinimumSize(960,640)
         screen=self.screen()
@@ -267,7 +272,7 @@ class QtWorkbench(QMainWindow):
         self.setStyleSheet(STYLE)
         import sys
         resource=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[2]))
-        self.setWindowIcon(QIcon(str(resource/"evan.ico")))
+        self.setWindowIcon(QIcon(str(resource/"eq.ico")))
         expires=context.deployment["license"]["expires"] if context else None
         self.tasks=QtTasks(self,expires)
         self.tasks.changed.connect(self._availability)
@@ -325,6 +330,7 @@ class QtWorkbench(QMainWindow):
         layout=self._page()
         actions=QHBoxLayout();layout.addLayout(actions)
         self.import_button=QPushButton("导入文件…");self.import_button.clicked.connect(self.browse_source);actions.addWidget(self.import_button)
+        self.import_button.setToolTip("可混选BRD、Gerber、ODB++、BOM、坐标和IPC；识别并确认后一起分析，重复导入追加而不覆盖")
         self.folder_button=QPushButton("导入目录…");self.folder_button.clicked.connect(lambda:self.browse_source(True));actions.addWidget(self.folder_button)
         self.bom_button=QPushButton("导入 BOM…");self.bom_button.clicked.connect(self.browse_bom);actions.addWidget(self.bom_button)
         self.stack_button=QPushButton("导入确认叠构…");self.stack_button.clicked.connect(self.browse_stackup);actions.addWidget(self.stack_button)
@@ -387,6 +393,8 @@ class QtWorkbench(QMainWindow):
         self.stack_view=StackupView();tabs.addTab(self.stack_view,"叠构剖面")
         self.material_table,self.material_model,_=table([("kind","材料类型"),("label","名称"),("thickness_um","厚度um"),("source","来源")]);tabs.addTab(self.material_table,"非铜材料")
         self.bom_table,self.bom_model,_=table([("refdes","位号"),("part_number","料号"),("footprint","封装"),("side","面别"),("dnp","DNP")]);tabs.addTab(self.bom_table,"BOM")
+        self.input_table,self.input_model,_=table([("kind","资料类型"),("role","角色"),("path","原始文件/集合"),("step","Step"),("status","状态")])
+        tabs.addTab(self.input_table,"已导入资料集")
         self._parameters(None)
 
     def _checks_page(self):
@@ -403,7 +411,7 @@ class QtWorkbench(QMainWindow):
         self.summary.hide();toggle.toggled.connect(self.summary.setVisible)
         tabs=QTabWidget();self.check_tabs=tabs;layout.addWidget(tabs,1)
         self.check_table,self.check_model,proxy=table([("category","类别"),("item","项目"),("design","测量 / 设计"),("capability","要求"),("status","状态"),("message","说明")]);tabs.addTab(TablePanel(self.check_table,self.check_model,proxy),"PCB 检查")
-        self.width_table,self.width_model,proxy=table([("layer","铜层"),("declared","描画宽mm"),("boundary","横截面mm"),("neck","颈宽mm"),("spacing","独立铜间距mm"),("x_mm","X mm"),("y_mm","Y mm"),("scope","范围")]);tabs.addTab(TablePanel(self.width_table,self.width_model,proxy),"逐层线宽 / 颈宽")
+        self.width_table,self.width_model,proxy=table([("layer","铜层"),("declared","描画宽mm"),("boundary","横截面mm"),("neck","颈宽mm"),("spacing","独立铜间距mm"),("x_mm","X mm"),("y_mm","Y mm"),("scope","范围"),("input_source","资料来源")]);tabs.addTab(TablePanel(self.width_table,self.width_model,proxy),"逐层线宽 / 颈宽")
         self.width_table.doubleClicked.connect(self._locate_width)
         self.gap_table,self.gap_model,proxy=table([("rule","检查"),("layer","层"),("status","状态"),("required_data","所需资料"),("note","说明")]);tabs.addTab(TablePanel(self.gap_table,self.gap_model,proxy),"检查缺口")
         self.net_check_table,self.net_check_model,proxy=table([("net","网络"),("expected_terminals","逻辑端子"),
@@ -412,14 +420,24 @@ class QtWorkbench(QMainWindow):
         self.execution_log=QPlainTextEdit();self.execution_log.setReadOnly(True);tabs.addTab(self.execution_log,"执行日志")
         self.execution_log.setMaximumBlockCount(2000)
         self.smt_table,self.smt_model,_=table([("label","SMT 项目"),("actual","输入"),("requirement","要求"),("status","状态"),("reason","原因")]);tabs.addTab(self.smt_table,"SMT 条件与结果")
-        self.bom_check_table,self.bom_check_model,_=table([("refdes","位号"),("part_number","料号"),("footprint","封装"),
-            ("status","BOM / 当前来源核对"),("issues","原因")]);tabs.addTab(self.bom_check_table,"BOM / 当前来源核对")
+        self.bom_check_table,self.bom_check_model,self.bom_check_proxy=table([("refdes","位号"),("part_number","BOM料号"),("footprint","设计封装"),
+            ("status","位号/已提供字段"),("verification","分层验证"),("location_status","定位状态"),("issues","明确问题"),("verification_notes","尚未验证/范围")])
+        tabs.addTab(TablePanel(self.bom_check_table,self.bom_check_model,self.bom_check_proxy),"BOM / 当前来源核对")
+        self.bom_check_table.doubleClicked.connect(self._locate_bom)
         self.smt_fields=QPlainTextEdit();self.smt_fields.setPlaceholderText('可选工艺实测 JSON：[{"scope":"process","field":"…","value":…,"unit":"…","source":"…"}]；留空保持未知')
         self.smt_fields.textChanged.connect(self.invalidate);tabs.addTab(self.smt_fields,"SMT 已确认实测")
         self.export_table,self.export_model,_=table([("kind","BRD输出类型"),("status","状态"),("count","文件/对象数"),("path","本轮输出路径"),("note","原因 / 范围")])
         tabs.addTab(self.export_table,"BRD 导出资料")
         self.material_check_table,self.material_check_model,_=table([("item","检查"),("refdes","位号"),("pin","引脚"),("status","状态"),("issues","坐标/属性核对"),("note","网表核对")])
         tabs.addTab(self.material_check_table,"PCB补充资料核对")
+        self.source_check_table,self.source_check_model,_=table([("kind","资料类型"),("path","来源"),("status","执行状态"),("verdict","该来源板厂比较"),("availability","关键输入取得"),("note","范围 / 未完成原因")])
+        tabs.addTab(self.source_check_table,"资料集 / 厂商能力")
+        self.joint_table,self.joint_model,proxy=table([("rule","联合检查"),("status","状态"),("scope","对象/层"),("measured","量测"),("required","要求"),("source_ids","证据来源"),("note","依据/冲突/缺口")])
+        tabs.addTab(TablePanel(self.joint_table,self.joint_model,proxy),"联合分析 / 配准与电气")
+        self.mapping_table,self.mapping_model,proxy=table([("kind","对象类型"),("key","对象身份"),("status","映射状态"),("source_ids","来源"),("conflicts","冲突值"),("missing_sources","缺少来源")])
+        tabs.addTab(TablePanel(self.mapping_table,self.mapping_model,proxy),"跨文件对象映射")
+        self.capability_evidence_table,self.capability_evidence_model,proxy=table([("label","检查项"),("source","数据来源"),("measured","量测/输入"),("required","限值"),("unit","单位"),("status","状态"),("capability_paths","厂商条款"),("complete","当前条款完成"),("missing","缺少证据")])
+        tabs.addTab(TablePanel(self.capability_evidence_table,self.capability_evidence_model,proxy),"联合厂商能力证据")
 
     def _issues_page(self):
         layout=self._page();search=QLineEdit();search.setPlaceholderText("筛选问题；双击有坐标项目定位")
@@ -567,7 +585,7 @@ class QtWorkbench(QMainWindow):
             self.source_label.setText(f"{self.imported['kind'].upper()}：{self.imported['source']}\n当前输入尚无有效分析结果；请执行分析。")
         if hasattr(self,"parameter_model"):
             self._parameters(None)
-        for name in ("check_model","issue_model","width_model","gap_model","smt_model","bom_check_model","net_check_model","export_model","material_check_model"):
+        for name in ("check_model","issue_model","width_model","gap_model","smt_model","bom_check_model","net_check_model","export_model","material_check_model","source_check_model","joint_model","mapping_model","capability_evidence_model"):
             if hasattr(self,name):
                 getattr(self,name).replace([])
         if hasattr(self,"board"):
@@ -590,7 +608,7 @@ class QtWorkbench(QMainWindow):
         self.run_button.setEnabled(bool(self.imported) and not busy and self.license_valid and not self.close_requested)
         self.import_button.setEnabled(not busy and self.license_valid and not self.close_requested)
         self.folder_button.setEnabled(not busy and self.license_valid and not self.close_requested)
-        self.bom_button.setEnabled(self.license_valid and not self.close_requested and not any(k in self.tasks.pending for k in ("analysis","bom","report")))
+        self.bom_button.setEnabled(self.license_valid and not self.close_requested and not any(k in self.tasks.pending for k in ("analysis","bom","report","import-plan","import-set")))
         self.cancel_button.setEnabled(busy)
         if hasattr(self,"task_progress"):self.task_progress.setVisible(busy)
         for name in ("stack_button","geometry_button","supplement_button","clear_supplement_button"):
@@ -616,13 +634,28 @@ class QtWorkbench(QMainWindow):
         paths=[]
         if directory:path=QFileDialog.getExistingDirectory(self,"选择制造目录")
         else:
-            paths=QFileDialog.getOpenFileNames(self,"导入主来源（Gerber可多选；其余单选）", "",
-                "PCB资料 (*.brd *.xml *.cvg *.art *.gbr *.gtl *.zip *.tgz *.tar *.gz *.odb *.odb++);;所有文件 (*)")[0]
+            paths=QFileDialog.getOpenFileNames(self,"导入同一产品资料（可混选BRD / Gerber / ODB++ / BOM / IPC / 坐标）", "",
+                "PCB资料 (*.brd *.xml *.cvg *.art *.gbr *.gtl *.gbl *.zip *.rar *.tgz *.tar *.gz *.odb *.odb++ *.xlsx *.xlsm *.csv *.tsv *.txt *.ipc *.drl *.xln);;所有文件 (*)")[0]
             path=paths[0] if paths else ""
         if not path:
             return
+        if directory and Path(path).is_dir():
+            self.load_source_set([path]);return
+        if self.imported:
+            self.load_source_set(paths or [path]);return
+        if not directory and any(Path(p).exists() for p in paths):
+            # All real selections use content detection, even unusual suffixes.
+            # The legacy explicit-format fallback below remains for callers.
+            self.load_source_set(paths);return
         if len(paths)>1:
-            self.load_gerber_set(paths);return
+            # Preserve the explicit loose-film shortcut, but mixed selections
+            # must use content-aware planning, not the Gerber-only parser.
+            if all(Path(p).suffix.lower() in (".art",".gbr",".gtl",".gbl",".gts",".gbs",".gto",".gbo",".gtp",".gbp") for p in paths) and not self.imported:
+                self.load_gerber_set(paths)
+            else:self.load_source_set(paths)
+            return
+        if not directory and Path(path).suffix.lower() in (".brd",".xml",".cvg",".zip",".rar",".tgz",".tar",".gz",".odb",".odb++",".xlsx",".xlsm",".csv",".tsv",".txt",".ipc",".drl",".xln",".art",".gbr",".ger",".gerber",".gtl",".gbl",".gts",".gbs",".gto",".gbo",".gko",".gm1",".gtp",".gbp"):
+            self.load_source_set(paths);return
         from src.application.pcb_materials import detect_primary_kind
         try:kind=detect_primary_kind(path)
         except (ValueError,OSError) as exc:self._error(str(exc));return
@@ -635,7 +668,9 @@ class QtWorkbench(QMainWindow):
 
     def load_gerber_set(self,paths):
         if self.tasks.pending or self.close_requested or not self._check_license():return
+        self.batch_mode=False
         from src.application.pcb_materials import import_gerber_set
+        if paths:self.output.setText(str(Path(paths[0]).resolve().parent))
         self.imported=None;self.supplements=[];self.stackup=None;self.options={};self.bom=None
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
         self.stack_model.replace([]);self.material_model.replace([])
@@ -644,11 +679,18 @@ class QtWorkbench(QMainWindow):
         def done(record):
             if generation!=self.source_generation:return
             self.imported=record;self.source_label.setText(f"GERBER：已选择{len(paths)}个文件；尚未执行，可继续导入BOM/IPC/坐标")
+            self.batch_mode=True
+            self.input_model.replace([dict(kind="GERBER",role="主来源",path="\n".join(paths),status="已导入，待分析")])
         self.tasks.submit("import",lambda _:import_gerber_set(paths),done,self._error)
 
     def load_source(self,path,kind,step=None):
         if self.tasks.pending or self.close_requested or not self._check_license():
             return
+        self.batch_mode=False
+        source_path=Path(path).resolve()
+        # A new primary input resets the default; subsequent manual selection
+        # remains possible. Directory inputs use a sibling, never write into job.
+        self.output.setText(str(source_path.parent))
         previous=self.imported
         self.imported=None
         self.source_label.setText("正在读取："+str(path)+"；尚未确认本轮资料")
@@ -683,13 +725,76 @@ class QtWorkbench(QMainWindow):
             self.source_label.setText("资料导入未完成："+str(error));self._error(str(error))
         self.tasks.submit("import",lambda progress:import_source(path,kind,step),done,failed)
 
+    def new_source_set(self):
+        if self.tasks.pending or self.close_requested:return
+        if QMessageBox.question(self,"新建资料集","清空当前导入及分析结果？不会删除原始文件。")!=QMessageBox.StandardButton.Yes:return
+        self.imported=None;self.supplements=[];self.bom=None;self.stackup=None;self.options={};self.batch_mode=False
+        self.source_generation+=1;self.invalidate()
+        self.input_model.replace([]);self.bom_model.replace([]);self.stack_model.replace([]);self.material_model.replace([])
+        self.source_label.setText("新资料集：请选择同一产品的BRD / Gerber / ODB++及补充资料")
+        self.supplement_button.setText("补充制造 / IPC / 坐标…")
+
+    def load_source_set(self,paths):
+        if not paths or self.tasks.pending or self.close_requested or not self._check_license():return
+        from src.application.pcb_import_plan import plan_inputs,import_plan
+        existing=deepcopy(([self.imported] if self.imported else [])+self.supplements)
+        previous_primary=deepcopy(self.imported)
+        self.source_generation+=1;generation=self.source_generation;self.invalidate()
+        def failed(error):
+            if generation!=self.source_generation:return
+            self.source_label.setText("本批导入未提交；原资料集保留，分析结果已作废："+str(error));self._error(str(error))
+        def prepared(plan):
+            if generation!=self.source_generation or self.close_requested or not self._check_license():return
+            if not plan["entries"]:
+                self.statusBar().showMessage("所选来源已导入，不重复添加");return
+            lines=[e["kind"].upper()+"："+e["source"]+(f"（{len(e['paths'])}个明确文件）" if e.get("selected_set") else "") for e in plan["entries"]]
+            dialog=QDialog(self);dialog.setWindowTitle("确认同一产品资料集");dialog.resize(780,450)
+            layout=QVBoxLayout(dialog)
+            layout.addWidget(QLabel("以下资料将全部参与检查并比较所选PCB板厂能力。请确认同一产品/版本；不同坐标不自动配准。"))
+            preview=QPlainTextEdit("\n".join(lines)+"\n\n已有资料保留；BRD优先作为原生主来源。多个BRD或BOM不会静默合并。");preview.setReadOnly(True);layout.addWidget(preview)
+            buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
+            buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+            if not dialog.exec():return
+            if generation!=self.source_generation or self.close_requested or not self._check_license():return
+            steps={}
+            def imported(batch):
+                if generation!=self.source_generation or self.close_requested or not self._check_license():return
+                if batch["status"]=="needs_step":
+                    for entry in batch["pending"]:
+                        selected,ok=QInputDialog.getItem(self,"选择资料Step",entry["source"]+"；各Step不可混合",entry["steps"],0,False)
+                        if not ok:return
+                        steps[entry["key"]]=selected
+                    if generation!=self.source_generation or self.close_requested:return
+                    self.tasks.submit("import-set",lambda _:import_plan(plan,steps,batch["prepared"]),imported,failed)
+                    return
+                self.imported=batch["primary"];self.supplements=batch["supplements"];self.bom=batch["bom"];self.batch_mode=True
+                if not previous_primary:
+                    original=(self.imported.get("selected_paths") or [self.imported["source"]])[0]
+                    self.output.setText(str(Path(original).resolve().parent))
+                expanded_films=bool(previous_primary and previous_primary.get("selected_paths")
+                    and self.imported.get("selected_paths") and set(previous_primary["selected_paths"])<=set(self.imported["selected_paths"]))
+                if previous_primary and previous_primary["source"]!=self.imported["source"] and not expanded_films:
+                    # Confirmed stackup/options belong to the former primary.
+                    self.stackup=None;self.options={};self.stack_model.replace([]);self.material_model.replace([])
+                self.bom_model.replace((self.bom or {}).get("rows",[]))
+                rows=[]
+                for index,record in enumerate([self.imported,*self.supplements]):
+                    rows.append(dict(kind=record["kind"].upper(),role="主来源" if index==0 else "补充来源（同样执行）",path="\n".join(record.get("selected_paths") or [record["source"]]),step=record.get("data",{}).get("selected_step"),status="已导入，待分析"))
+                if self.bom:rows.append(dict(kind="BOM",role="器件用料核对",path=self.bom["path"],status="已导入，待分析"))
+                self.input_model.replace(rows)
+                self.supplement_button.setText(f"补充资料…（{len(self.supplements)}）")
+                self.invalidate();self._availability()
+                self.source_label.setText("资料集已导入："+"；".join(r["kind"]+" / "+Path(r["path"].splitlines()[0]).name for r in rows)+"\n尚未分析；点击执行后逐来源检查，再汇总厂商可制造性。")
+            self.tasks.submit("import-set",lambda _:import_plan(plan),imported,failed)
+        self.tasks.submit("import-plan",lambda _:plan_inputs(paths,existing,self.bom),prepared,failed)
+
     def browse_bom(self):
-        if self.close_requested or not self._check_license() or any(k in self.tasks.pending for k in ("analysis","bom","report")):
+        if self.close_requested or not self._check_license() or any(k in self.tasks.pending for k in ("analysis","bom","report","import-plan","import-set")):
             return
         path=QFileDialog.getOpenFileName(self,"导入同版BOM","","BOM (*.csv *.tsv *.xlsx *.xlsm *.txt)")[0]
         if not path:
             return
-        if self.close_requested or not self._check_license() or any(k in self.tasks.pending for k in ("analysis","bom","report")):return
+        if self.close_requested or not self._check_license() or any(k in self.tasks.pending for k in ("analysis","bom","report","import-plan","import-set")):return
         self.bom=None;self.bom_model.replace([]);self.invalidate()
         generation=self.source_generation
         from src.application.smt_bom import inspect_bom
@@ -731,6 +836,32 @@ class QtWorkbench(QMainWindow):
                 self.options=options;self.invalidate()
             self.tasks.submit("options",lambda progress:read_options(path),done,self._error)
 
+    def save_joint_contract(self):
+        if not self.imported or self.tasks.pending or self.close_requested or not self._check_license():return
+        path=QFileDialog.getSaveFileName(self,"导出联合资料合同（填写板号/版本/确认依据后导入）","joint_analysis.json","JSON (*.json)")[0]
+        if not path:return
+        from src.application.pcb_joint_analysis import save_joint_template
+        records=deepcopy([self.imported,*self.supplements]);bom_path=(self.bom or {}).get("path","")
+        self.tasks.submit("joint-template",lambda _:save_joint_template(path,records,bom_path),
+            lambda _:self.statusBar().showMessage("合同模板已保存；填写板号/版本、Step和配准依据，禁止凭同名确认"),self._error)
+
+    def browse_joint_contract(self):
+        if not self.imported or self.tasks.pending or self.close_requested or not self._check_license():return
+        path=QFileDialog.getOpenFileName(self,"导入哈希绑定的联合资料身份/配准合同","","JSON (*.json)")[0]
+        if not path:return
+        from src.application.pcb_joint_analysis import read_joint_contract
+        generation=self.source_generation
+        def done(payload):
+            if generation!=self.source_generation or self.close_requested:return
+            old_paths={r["path"] for r in self.options.get("joint_contract_sources",[])}
+            self.options["configuration_sources"]=[r for r in self.options.get("configuration_sources",[]) if r["path"] not in old_paths]
+            self.options["joint_analysis"]=payload["contract"]
+            self.options.setdefault("configuration_sources",[]).extend(payload["sources"])
+            self.options["joint_contract_sources"]=payload["sources"]
+            self.invalidate()
+            self.statusBar().showMessage("联合合同已读取；执行时重验各来源哈希、Step和锚点，不因声明而自动判通过")
+        self.tasks.submit("joint-contract",lambda _:read_joint_contract(path),done,self._error)
+
     def _smt_snapshot(self):
         if not self.smt_doc:
             raise ValueError("SMT能力未加载")
@@ -771,7 +902,8 @@ class QtWorkbench(QMainWindow):
         settings=dict(factory=self.factory.currentData(),board_type=self.board_type.currentData(),level=self.level.currentText(),
             design=design,options=deepcopy(self.options),**self.brd_settings,
             output_dir=self.output.text(),step=imported.get("data",{}).get("selected_step"),stackup_sources=stack_sources,
-            bom_sources=deepcopy((self.bom or {}).get("input_fingerprints",[])),supplements=deepcopy(self.supplements))
+             bom_sources=deepcopy((self.bom or {}).get("input_fingerprints",[])),supplements=deepcopy(self.supplements))
+        settings["multi_source"]=self.batch_mode
         bom_path=self.bom["path"] if self.bom else ""
         def compute(progress):
             if scope=="仅 SMT":
@@ -809,6 +941,12 @@ class QtWorkbench(QMainWindow):
         if self.imported:
             self.source_label.setText(f"{self.imported['kind'].upper()}：{self.imported['source']}\n本轮分析已完成；请评审结果及覆盖缺口，不代表全板制造放行。")
         result=self.result or {}
+        if result.get("source_analyses"):
+            self.source_label.setText("资料集执行结束："+"；".join(r["kind"].upper()+" / "+Path(r["path"]).name+" / "+r["status"] for r in result["source_analyses"])+"\n"+result.get("verdict","")+"；逐来源见“资料集 / 厂商能力”，未完成不算通过。")
+        self.source_check_model.replace([dict(row,availability=(f"{row['coverage'].get('checked',0)}/{row['coverage'].get('total',0)}（数据取得，非算法覆盖）" if row.get("coverage") else "未取得")) for row in result.get("source_analyses",[])])
+        self.joint_model.replace(result.get("joint_analysis",{}).get("checks",[]))
+        self.mapping_model.replace(result.get("joint_analysis",{}).get("object_mappings",[]))
+        self.capability_evidence_model.replace(result.get("joint_capability_assessment",{}).get("rows",[]))
         self.check_model.replace(result.get("items",[]))
         self.issue_model.replace(result.get("problem_locations",[]))
         self.gap_model.replace(result.get("geometry_coverage",[])+[dict(rule="network",status="review",note=g) for g in result.get("connectivity",{}).get("gaps",[])])
@@ -822,7 +960,8 @@ class QtWorkbench(QMainWindow):
             widths.append(dict(layer=row["layer"],declared=declared.get("width_mm"),boundary=boundary.get("measured"),
                 neck=neck.get("measured"),spacing=spacing.get("measured"),x_mm=witness.get("x_mm"),y_mm=witness.get("y_mm"),scope=row["scope"],
                 witness_mm=witness.get("witness_mm",[]),measurement_points={"declared":declared,"boundary":boundary,"neck":neck,"spacing":spacing}))
-            widths[-1]["coordinate_frame_id"]=(payload.get("model") or {}).get("coordinate_frame_id")
+            widths[-1]["coordinate_frame_id"]=row.get("coordinate_frame_id") or (payload.get("model") or {}).get("coordinate_frame_id")
+            widths[-1]["input_source"]=row.get("input_source") or row.get("source","")
         self.width_model.replace(widths)
         self.net_check_model.replace(result.get("connectivity",{}).get("net_summaries",[]))
         export_rows=[]
@@ -872,6 +1011,10 @@ class QtWorkbench(QMainWindow):
         if not mapped.isValid():return
         row=self.issue_model.rows[mapped.row()]
         if row.get("x_mm") is not None and row.get("y_mm") is not None and self.model:
+            owner=row.get("coordinate_source")
+            if owner and self.model.get("source")!=owner:
+                self.statusBar().showMessage("此问题属于另一来源；请切换对应底图，不混用器件坐标")
+                return
             frame=row.get("coordinate_frame_id") or row.get("source_id")
             active_frame=self.model.get("coordinate_frame_id")
             if frame and active_frame and frame!=active_frame:
@@ -879,6 +1022,23 @@ class QtWorkbench(QMainWindow):
                 return
             witness=row.get("witness_mm",[]) if len(set(row.get("witness_layers",[])))<=1 else []
             self._verified_focus(row["x_mm"],row["y_mm"],witness)
+
+    def _locate_bom(self,index):
+        mapped=self.bom_check_proxy.mapToSource(index)
+        if not mapped.isValid():return
+        row=self.bom_check_model.rows[mapped.row()]
+        if row.get("placement_applicable") is False:
+            self.statusBar().showMessage("无板上位置，不适用");return
+        if row.get("x_mm") is None or row.get("y_mm") is None:
+            self.statusBar().showMessage("未取得唯一器件坐标；位号/料号核对无需Gerber");return
+        source=row.get("comparison_source") or (self.result or {}).get("input_brd")
+        # Match the explicit owner, not the currently selected (possibly unrelated) board.
+        candidates=[(i,r["model"]) for i,r in enumerate(self.view_models)
+                    if source and r["model"].get("source")==source]
+        if len(candidates)!=1:
+            self.statusBar().showMessage("没有唯一同来源底图；保留器件原始坐标，不叠加到其他来源");return
+        self.view_source.setCurrentIndex(candidates[0][0])
+        self._verified_focus(row["x_mm"],row["y_mm"])
 
     def _locate_width(self,index):
         proxy=self.width_table.model()
@@ -933,16 +1093,19 @@ class QtWorkbench(QMainWindow):
         pcb,smt=deepcopy(self.result),deepcopy(self.smt_result)
         revision=self.revision
         if not (pcb or smt):return
-        from src.application.reports import export_report
+        from src.application.reports import export_report,delivery_report_name,report_source
+        source=report_source(pcb,smt) or (self.imported or {}).get("source","")
+        default_path=str(Path(self.output.text())/delivery_report_name(source))
         options=self._report_options(pcb,smt)
         if not options["dialog"].exec():return
-        path=QFileDialog.getSaveFileName(self,"导出报告","MPA-DFM.xlsx","Excel (*.xlsx);;CSV (*.csv);;JSON (*.json);;HTML (*.html)")[0]
+        path=QFileDialog.getSaveFileName(self,"导出报告",default_path,"Excel (*.xlsx);;CSV (*.csv);;JSON (*.json);;HTML (*.html)")[0]
         if not path or self.tasks.pending or self.close_requested or not self._check_license():return
         content={key:options["content"].is_checked(index) for index,key in enumerate(options["content_keys"])}
         selected=[title for index,title in enumerate(options["sheet_titles"]) if options["sheets"].is_checked(index)]
         keep=[] if content["low_priority"] else [
             key for index,key in enumerate(options["low_keys"]) if options["low"].is_checked(index)]
-        meta=dict(board_name=(pcb or {}).get("analyzed_design",{}).get("board_name",""),report_sheets=selected,
+        meta=dict(board_name=(pcb or {}).get("analyzed_design",{}).get("board_name") or Path(source).stem,report_sheets=selected,
+                    report_style="delivery_v3",
                   report_layout=options["layout"].currentData(),report_content=content,
                   hide_low_priority=not content["low_priority"],report_keep_low_priority=keep)
         report_kind=options["kind"].currentData()

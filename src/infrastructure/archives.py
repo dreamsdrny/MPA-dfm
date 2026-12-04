@@ -3,6 +3,7 @@ import gzip
 import re
 import tarfile
 import zipfile
+from tempfile import TemporaryDirectory
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -62,6 +63,12 @@ class InputContainer:
                     raise ValueError("制造 ZIP 不接受符号链接")
                 if not entry.is_dir():
                     add(entry.filename, entry, entry.file_size)
+        elif self.path.suffix.lower()==".rar":
+            from src.infrastructure.rar_input import is_rar,stage_rar
+            if not is_rar(self.path):raise ValueError("RAR文件头无效；不能只改扩展名")
+            root=self.stack.enter_context(TemporaryDirectory(prefix="eq-rar-input-"))
+            self.entries=stage_rar(self.path,root,MAX_FILE_BYTES,MAX_TOTAL_BYTES,MAX_FILES)
+            self.mode="directory"
         elif tarfile.is_tarfile(self.path):
             self.archive = self.stack.enter_context(tarfile.open(self.path, "r:*"))
             self.mode = "tar"
@@ -72,7 +79,7 @@ class InputContainer:
                 if entry.isfile():
                     add(entry.name, entry, entry.size)
         else:
-            raise ValueError("制造资料必须是目录、ZIP、TAR 或 TGZ")
+            raise ValueError("制造资料必须是目录、ZIP、TAR、TGZ 或 RAR")
         return self
 
     @property

@@ -94,6 +94,9 @@ def check_qt(output,context=None):
                 book.close()
             checks["no_tk_loaded"]="tkinter" not in sys.modules
             checks["network_connection_ledger"]=window.net_check_model.rowCount()>0
+            checks["joint_evidence_tables"]=window.joint_model.rowCount()>0 and window.capability_evidence_model.rowCount()>0
+            from src.application.joint_diagnostic import joint_acceptance
+            checks["joint_copper_ipc_open_short"]=joint_acceptance()["valid"]
             checks["collapsed_reason_panel"]=not window.summary.isVisible()
             window.pages.setCurrentIndex(4);app.processEvents()
             notices=window._notices_text();action=window.notices_action
@@ -151,6 +154,14 @@ def check_qt(output,context=None):
             checks["two_routes_report_sheets"]={"制造BOM核对","器件坐标核对","PCB资料清单"}<=set(book.sheetnames)
             book.close()
             window.pages.setCurrentIndex(1);app.processEvents();window.grab().save(str(output.with_name("qt_odb_bom.png")))
+            from src.application.reports import delivery_report_name
+            checks["product_delivery_report_name"]=delivery_report_name("S-860-000905_FAB_BRD_Rev_A.brd")=="S-860-000905_FAB_Rev_A-DFM.xlsx"
+            checks["eq_icon_loaded"]=not window.windowIcon().isNull()
+            from src.application.delivery_diagnostic import check_hole_report
+            checks["hole_wall_measured_pair_and_images"]=check_hole_report(output.with_name("qt_hole_wall_evidence.xlsx"))
+            checks["output_follows_primary_source"]=Path(window.output.text())==Path(job).resolve().parent
+            from src.application.delivery_diagnostic import check_delivery_features
+            checks.update(check_delivery_features(output.parent))
         checks["no_gui_errors"]=not errors and not window.tasks.callback_errors
         result=dict(valid=all(checks.values()),checks=checks,synthetic_data=True,customer_board_tested=False,
             native_cad_executed=False,continuous_medial_axis_complete=False,full_ipc2581_schema_supported=False,

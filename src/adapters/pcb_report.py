@@ -147,6 +147,9 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
     summary = analysis.get("issue_summary", {})
 
     wb = openpyxl.Workbook()
+    if content["manufacturing_bom"]:
+        from src.adapters.bom_association_report import append_bom_associations
+        append_bom_associations(wb,analysis)
     for name,rows,keys,flag in (("制造BOM核对",analysis.get("manufacturing_bom_analysis",{}).get("rows",[]),("refdes","status","side","footprint","part_number","issues"),"manufacturing_bom"),
                            ("器件坐标核对",analysis.get("placement_comparison",[]),("refdes","status","supplied_x_mm","supplied_y_mm","x_mm","y_mm","issues"),"placement"),
                            ("IPC端子核对",analysis.get("ipc_terminal_comparison",[]),("refdes","pin","supplied_net","manufacturing_net","status","note"),"ipc_terminal"),
@@ -791,11 +794,11 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
         _sanitize_workbook(wb)
     if analysis.get("bom_analysis"):
         sheet = wb.create_sheet("BOM与BRD器件核对")
-        sheet.append(["位号", "料号", "封装", "BOM面别", "DNP", "核对状态", "问题", "BOM来源", "BOM SHA256", "BRD面别", "逐字段核对",
+        sheet.append(["位号", "料号", "BOM封装", "BOM面别", "DNP", "位号/已提供字段状态", "明确问题/需验证", "BOM来源", "BOM SHA256", "BRD面别", "逐字段核对",
                       "当前BRD", "BRD SHA256", "器件提取完整", "器件依据说明", "对象分类"])
         bom = analysis["bom_analysis"]
         for row in bom["rows"]:
-            sheet.append([row.get(k, "") for k in ("refdes", "part_number", "footprint", "side", "dnp", "status")]
+            sheet.append([row.get(k, "") for k in ("refdes", "part_number", "bom_footprint", "bom_side", "dnp", "status")]
                          + ["；".join(row.get("issues", [])), bom["path"], bom["source_sha256"], row.get("brd_side", row.get("cad_side", "")), str(row.get("field_states", {})),
                             bom.get("input_brd", ""), bom.get("input_brd_sha256", ""), "是" if bom.get("inventory_complete") else "否",
                             bom.get("inventory_reason") or bom.get("inventory_source", ""), row.get("object_role", "")])

@@ -178,6 +178,35 @@ def read_film(path):
     return isolated_call(__name__, "_read_film", (path,), timeout=120)
 
 
+def _identity_image_transform(text):
+    """Explicit standard image transforms, including combined %IR*OF*SF*%."""
+    for block in re.findall(r"%([^%]*)%", text, re.DOTALL):
+        for statement in block.split("*"):
+            statement = statement.strip().upper()
+            if statement.startswith(("IR", "LR", "LS")):
+                try:
+                    value = float(statement[2:])
+                except ValueError:
+                    return False
+                if not math.isfinite(value) or abs(value-(1 if statement.startswith("LS") else 0)) > 1e-9:
+                    return False
+            elif statement.startswith("LM") and statement != "LMN":
+                return False
+            elif statement.startswith("AS") and statement != "ASAXBY":
+                return False
+            elif statement.startswith(("OF", "SF", "MI")):
+                match = re.fullmatch(r"(?:OF|SF|MI)A([+-]?[\d.]+)B([+-]?[\d.]+)", statement)
+                if not match:
+                    return False
+                target = 1 if statement.startswith("SF") else 0
+                try:
+                    if any(not math.isfinite(float(v)) or abs(float(v)-target) > 1e-9 for v in match.groups()):
+                        return False
+                except ValueError:
+                    return False
+    return True
+
+
 def _read_film(path):
     path = Path(path)
     if path.stat().st_size > 128 * 1024 * 1024:
@@ -190,7 +219,8 @@ def _read_film(path):
     with warnings.catch_warnings(record=True) as notices:
         warnings.simplefilter("always")
         gerber = GerberFile()
-        _NetworkGerberParser(gerber).parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        text = path.read_text(encoding="utf-8-sig")
+        _NetworkGerberParser(gerber).parse(text, filename=str(path))
         objects = []
         film = GeometryCollection()
         pending, previous_polarity = UnionAccumulator(), None
@@ -241,9 +271,15 @@ def _read_film(path):
                                  net=net, refdes=pins[0] if len(pins) == 2 else "",
                                  pin=pins[1] if len(pins) == 2 else ""))
         commit()
-    aligned = bool(re.search(r"G04\s+File Origin:\s*Cadence Allegro", header, re.IGNORECASE))
+    cadence_origin = bool(re.search(r"G04\s+File Origin:\s*Cadence Allegro", header, re.IGNORECASE))
+    aligned = cadence_origin
     aligned &= not bool(re.search(r"G04\s+Mirror:\s*(?:Yes|True)", header, re.IGNORECASE))
     aligned &= not bool(re.search(r"%LM|%LR|%LS|%OF|%SF", header, re.IGNORECASE))
+    # Standard commands may appear after the header; a later image transform
+    # must not leave an early Cadence zero-origin comment looking authoritative.
+    with path.open(encoding="ascii", errors="replace") as stream:
+        if any(re.search(r"%(?:LM|LR|LS|OF|SF)", line, re.IGNORECASE) for line in stream):
+            aligned = False
     offset = re.search(r"G04\s+Offset:\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)", header, re.IGNORECASE)
     rotation = re.search(r"G04\s+Rotation:\s*([-\d.]+)", header, re.IGNORECASE)
     if offset:
@@ -258,6 +294,9 @@ def _read_film(path):
     copper_index = (int(function[1]) if function else layer_number(role.removeprefix("copper_"))) if role.startswith("copper_") else None
     return dict(path=str(path.resolve()), role=role, geometry=film, objects=objects,
                 copper_index=copper_index,
+                native_zero_transform=bool(cadence_origin and offset and rotation and abs(float(offset[1])) < 1e-9 and abs(float(offset[2])) < 1e-9
+                    and abs(float(rotation[1])) < 1e-9 and re.search(r"G04\s+Mirror:\s*(?:No|False)", header, re.IGNORECASE) and _identity_image_transform(text)),
+                original_unit=str(gerber.import_settings.unit) if gerber.import_settings and gerber.import_settings.unit else None,
                 warnings=[str(n.message) for n in notices], brd_alignment=bool(aligned))
 
 

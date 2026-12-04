@@ -39,6 +39,9 @@ def read_options(path):
     options=data.get("geometry_options",data)
     if not isinstance(options,dict) or data.get("brd_sha256") or options.get("brd_sha256"):
         raise ValueError("此入口需独立制造工艺对象；BRD绑定配置不能用于其他来源")
+    if "joint_analysis" in options:
+        from src.domain.pcb_registration import validate_contract
+        validate_contract(options["joint_analysis"])
     return dict(options,configuration_sources=sources)
 
 

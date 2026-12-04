@@ -6,7 +6,7 @@ from pathlib import Path
 
 from openpyxl.drawing.image import Image as ExcelImage
 from openpyxl.styles import Alignment, Font, PatternFill
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from shapely.geometry import Polygon, box
 
 PICTURE_WIDTH, PICTURE_HEIGHT = 320, 220
@@ -39,7 +39,7 @@ def pcb_entries(pcb, grouped=None):
             caption="代表位置 1 / " + str(len(matches) or issue.get("count", 1)),
             coordinate_count=len(matches),
             # 缺数据/未接入没有实测图形，不再重复截图占位
-            picture=bool(matches) and issue.get("status") != "info",
+            picture=bool(matches) and issue.get("picture") is not False and issue.get("status") != "info",
             display_status=issue.get("display_status") or issue.get("status", "")))
     return entries
 
@@ -190,9 +190,21 @@ class IssuePictureContext:
         if not geometry and entry["scope"] == "PCB":
             geometry = (self.pcb.get("native_extraction") or {}).get("objects", {})
         use_objects = bool(geometry) and (geometry.get("alignment_confirmed") is True or entry["scope"] == "PCB" and entry.get("coordinate_system") == "brd")
+        hole_pair = entry.get("hole_pair", []) if entry.get("measurement_basis") == "round_hole_wall" else []
+        if hole_pair and entry["scope"] == "PCB":
+            owner = self.pcb.get("geometry_sources", {}).get(entry.get("source_id"), {})
+            if owner.get("kind") != "brd" or owner.get("coordinate_frame_id") != entry.get("coordinate_frame_id"):
+                return None, "未生成图片：孔对来源/坐标系未验证"
+            if entry.get("coordinate_system")!="brd":
+                return None,"未生成图片：孔对不是BRD原生坐标"
         if not layers and not use_objects:
             return None, "未生成图片：缺少对应 Gerber/已确认对象轮廓" + ("；"+error if error else "")
         width,height=size or (PICTURE_WIDTH,PICTURE_HEIGHT)
+        high_resolution=width>=1000
+        font=None
+        if high_resolution:
+            try:font=ImageFont.truetype("C:/Windows/Fonts/arial.ttf",20)
+            except OSError:font=ImageFont.load_default(size=20)
         if mode not in ("detail","overview") or not 100<=width<=1600 or not 100<=height<=1000:
             raise ValueError("图片模式/尺寸超出范围")
         radius = 2.5
@@ -205,6 +217,10 @@ class IssuePictureContext:
                        row.get("side")==entry.get("side",entry.get("layer"))] if entry.get("pin") and use_objects else []
         if pin_selected:radius=.6
         points=[(x,y)]
+        for hole in hole_pair:
+            hx,hy,d = (finite(hole.get(k)) for k in ("x_mm","y_mm","diameter_mm"))
+            if hx is not None and hy is not None and d is not None and d>0:
+                points.extend([(hx-d/2,hy-d/2),(hx+d/2,hy+d/2)])
         for row in pin_selected or selected:points.extend(row["outline"])
         witness=entry.get("witness_mm",[]) if len(set(entry.get("witness_layers",[])))<=1 else []
         for point in witness:
@@ -214,6 +230,10 @@ class IssuePictureContext:
             if use_objects:
                 if geometry.get("board_outline"):bounds.append(Polygon(geometry["board_outline"]).bounds)
                 else:bounds.extend(Polygon(r["outline"]).bounds for r in geometry.get("components",[]) if r.get("outline"))
+                if hole_pair:
+                    bounds.extend((h["x_mm"]-h["drill_mm"]/2,h["y_mm"]-h["drill_mm"]/2,
+                                   h["x_mm"]+h["drill_mm"]/2,h["y_mm"]+h["drill_mm"]/2)
+                        for h in geometry.get("holes",[]) if all(finite(h.get(k)) is not None for k in ("x_mm","y_mm","drill_mm")) and h["drill_mm"]>0)
             for a,b,c,d in bounds:points.extend([(a,b),(c,d)])
         if len(points)>1:
             x0=min(p[0] for p in points);x1=max(p[0] for p in points)
@@ -240,7 +260,7 @@ class IssuePictureContext:
                 for hole in shape.interiors:
                     draw.polygon([transform(a,b) for a,b in hole.coords], fill="#101820")
             elif shape.geom_type in ("LineString", "LinearRing"):
-                draw.line([transform(a,b) for a,b in shape.coords], fill=outline or fill, width=1)
+                draw.line([transform(a,b) for a,b in shape.coords], fill=outline or fill, width=2 if high_resolution else 1)
             elif hasattr(shape, "geoms"):
                 for part in shape.geoms:
                     paint(part, fill, outline)
@@ -260,6 +280,20 @@ class IssuePictureContext:
                         paint(local, "#ffffff")
             sources.append(film["path"])
         object_count = 0
+        if hole_pair:
+            from shapely.geometry import Point
+            if mode=="overview":
+                for hole in geometry.get("holes",[]):
+                    hx,hy,d=(finite(hole.get(k)) for k in ("x_mm","y_mm","drill_mm"))
+                    if hx is None or hy is None or d is None or d<=0:continue
+                    paint(Point(hx,hy).buffer(d/2,quad_segs=16).boundary.intersection(window),None,"#7b8793")
+            for hole in hole_pair:
+                hx,hy,d = (finite(hole.get(k)) for k in ("x_mm","y_mm","diameter_mm"))
+                if hx is None or hy is None or d is None or d<=0:continue
+                shape=Point(hx,hy).buffer(d/2,quad_segs=64)
+                paint(shape.intersection(window),"#14202c","#70ccec")
+                object_count+=1
+                sources.append(str(entry.get("source") or "BRD原生逐孔资料"))
         if use_objects:
             side = str(entry.get("layer", entry.get("side", ""))).upper()
             for row in sum((geometry.get(k, []) for k in ("components","bounds","pads","via_pads","shields","laser_regions","thermal_pads","mask_openings","paste_openings")), []):
@@ -274,7 +308,7 @@ class IssuePictureContext:
                 object_count += 1
                 if row.get("refdes") and row in selected:
                     px,py = poly.representative_point().coords[0]
-                    draw.text(transform(px,py), str(row["refdes"]), fill="white")
+                    draw.text(transform(px,py), str(row["refdes"]), fill="white",font=font)
             if geometry.get("board_outline"):
                 paint(Polygon(geometry["board_outline"]).boundary.intersection(window), None, "#ffffff")
             for hole in geometry.get("mounting_holes", []):
@@ -302,23 +336,31 @@ class IssuePictureContext:
                 poly=Polygon(row["outline"])
                 if poly.intersects(window):
                     px,py=poly.intersection(window).representative_point().coords[0]
-                    draw.text(transform(px,py),str(row.get("refdes",""))+":"+str(row.get("pin","")),fill="white")
+                    draw.text(transform(px,py),str(row.get("refdes",""))+":"+str(row.get("pin","")),fill="white",font=font)
         if not visible_geometry and not object_count:
             return None, "未生成图片：此位置未取得对象轮廓"
         mx,my=transform(x,y)
         draw.rectangle((mx-10,my-10,mx+10,my+10), outline="#ff3333", width=2)
         draw.line((mx-16,my,mx+16,my), fill="#ff3333", width=1)
         draw.line((mx,my-16,mx,my+16), fill="#ff3333", width=1)
-        if len(witness)==2:draw.line([transform(*p) for p in witness],fill="#ff5555",width=2)
+        if len(witness)==2:draw.line([transform(*p) for p in witness],fill="#ff5555",width=3 if high_resolution else 2)
+        if hole_pair:
+            measured=finite(entry.get("measured"));required=finite(entry.get("required",entry.get("capability")))
+            label=f"WALL {measured:.6f} mm" if measured is not None else "WALL unknown"
+            if required is not None:label+=f" / MIN {required:g} mm"
+            draw.rectangle((0,0,width,25),fill="#203040")
+            draw.text((5,3),label,fill="#ffffff",font=font)
         draw.rectangle((0,height-25,width,height), fill="#203040")
-        draw.text((5,height-20), f"{mode.upper()} X={x:.4f} Y={y:.4f} mm {str(entry.get('layer',''))[:16]}"+ (f" pins {entry.get('pin')}/{entry.get('other_pin')}" if pin_selected else ""), fill="white")
+        layer_label=(f"L{entry.get('start_layer')}-L{entry.get('end_layer')} THRU" if hole_pair else str(entry.get('layer',''))[:16])
+        draw.text((5,height-24 if high_resolution else height-20), f"{mode.upper()} X={x:.4f} Y={y:.4f} mm {layer_label}"+ (f" pins {entry.get('pin')}/{entry.get('other_pin')}" if pin_selected else ""), fill="white",font=font)
         stream = io.BytesIO()
         image.save(stream, format="PNG")
         stream.seek(0)
         self.rendered += 1
         boundary_note = "；PLACE_BOUND 为占位边界，非本体认证" if any(row.get("boundary") == "place_bound" for row in selected) else ""
         if mode=="overview":boundary_note+="；总览仅表示当前同源已提供轮廓范围，无板框不证明完整板外形"
-        return stream, "真实资料局部图；红框为问题位置（非尺寸标尺）；保持原点轴向，不自动镜像底面；" + str(entry.get("caption", "代表位置")) + boundary_note + "\n来源：" + "；".join(dict.fromkeys(sources))
+        measurement_note = "；红线为两圆孔壁最近点；数值来自圆孔几何解析测量，图形非CAD屏幕截图" if hole_pair else ""
+        return stream, "真实资料局部图；红框为问题位置（非尺寸标尺）；保持原点轴向，不自动镜像底面；" + str(entry.get("caption", "代表位置")) + boundary_note + measurement_note + "\n来源：" + "；".join(dict.fromkeys(sources))
 
 
 def embed_picture(sheet, row, col, entry, context, note_col):

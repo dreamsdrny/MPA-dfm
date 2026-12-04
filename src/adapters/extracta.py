@@ -92,15 +92,22 @@ def parse_view(path, required):
 
 def parse_components(path):
     unit, rows = parse_view(path, VIEWS["components"][1])
-    objects, warnings, seen = [], [], set()
+    objects, inventory, warnings, seen = [], [], [], set()
     for row in rows:
         ref = row["REFDES"].strip()
-        if not ref or row["SYM_TYPE"].upper() != "PACKAGE":
+        if row["SYM_TYPE"].strip().upper() != "PACKAGE":
+            continue
+        if not ref:
+            warnings.append("extracta PACKAGE 缺位号；器件清单不完整")
             continue
         if ref.upper() in seen:
             warnings.append("extracta 位号重复：" + ref + "；保留对象供BOM核对，不选择首条")
         seen.add(ref.upper())
         x, y = number(row["SYM_X"]), number(row["SYM_Y"])
+        inventory.append(dict(refdes=ref, x_mm=x*_UNIT_MM[unit] if x is not None else None,
+            y_mm=y*_UNIT_MM[unit] if y is not None else None, rotation=number(row["SYM_ROTATE"]),
+            side={"YES":"BOTTOM","NO":"TOP"}.get(row["SYM_MIRROR"].strip().upper(),""),
+            footprint=row["SYM_NAME"], source=str(Path(path).resolve())))
         if x is None or y is None:
             warnings.append(ref + " X/Y 未获取")
             continue
@@ -112,8 +119,33 @@ def parse_components(path):
         objects.append(dict(refdes=ref, x_mm=x * _UNIT_MM[unit], y_mm=y * _UNIT_MM[unit],
                             rotation=rotation, side=side, footprint=row["SYM_NAME"],
                             source=str(Path(path).resolve())))
-    return dict(unit=unit, objects=objects, package_count=len(seen), warnings=warnings,
-                complete=not warnings)
+    return dict(unit=unit, objects=objects, inventory=inventory, package_count=len(seen), warnings=warnings,
+                complete=bool(inventory) and not warnings)
+
+
+def reconcile_component_inventory(payload):
+    """Cross-check SYMBOL identities against COMPONENT, retaining missing-XY refs.
+
+    An extra property ref is evidence of an incomplete symbol export, not proof
+    of absence. It is available for identity comparison but never drawn as XY=0.
+    """
+    inventory = payload.setdefault("component_inventory", [dict(r) for r in payload.get("components", [])])
+    known = {str(r.get("refdes", "")).strip().upper() for r in inventory}
+    properties = (payload.get("objects") or {}).get("properties", [])
+    added = 0
+    for prop in properties:
+        ref = str(prop.get("refdes") or "").strip()
+        if ref and ref.upper() not in known:
+            inventory.append(dict(prop, refdes=ref, x_mm=None, y_mm=None, side="", rotation=None))
+            known.add(ref.upper());added += 1
+    if added:
+        payload["components_complete"] = False
+        payload.setdefault("warnings", []).append(f"COMPONENT 比 SYMBOL 多 {added} 个位号，已保留无坐标身份记录；原生清单完整性未确认")
+        payload.get("updates", {}).pop("comp_count", None)
+    payload["component_inventory_audit"] = dict(symbol_count=len(payload.get("components", [])),
+        retained_refdes=len(inventory), property_records=len(properties), property_only=added,
+        properties_complete=(payload.get("objects") or {}).get("complete", {}).get("properties") is True)
+    return payload
 
 
 def parse_layers(path):
@@ -215,7 +247,7 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                 try:
                     comp = parse_components(folder / "components.out")
                     payload.update(status="partial" if comp["warnings"] else "extracted",
-                                   components=comp["objects"], components_complete=comp["complete"], unit=comp["unit"], component_count=comp["package_count"])
+                                    components=comp["objects"], component_inventory=comp["inventory"], components_complete=comp["complete"], unit=comp["unit"], component_count=comp["package_count"])
                     payload["warnings"].extend(comp["warnings"])
                     if comp["complete"]:
                         payload["updates"]["comp_count"] = comp["package_count"]
@@ -288,6 +320,7 @@ def extract_brd_data(brd_path, output_dir, editor_path="", timeout=90):
                 raise ValueError("extracta 期间 BRD 副本变化，拒绝提取结果")
     if content_sha256(board) != digest:
         raise ValueError("extracta 期间源 BRD 变化，拒绝提取结果")
+    reconcile_component_inventory(payload)
     if payload["warnings"] and payload["status"] == "extracted":
         payload["status"] = "partial"
     # Feed the existing coordinate readers with known units and true origins.

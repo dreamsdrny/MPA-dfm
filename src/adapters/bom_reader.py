@@ -42,6 +42,7 @@ FIELDS += ("smd", "expected_pin_count")
 FIELDS += ("pth", "mounting_hole", "mounting_sides", "thermal_pair_confirmed")
 FIELDS += ("sourcing_role",)
 FIELDS += ("object_role",)
+FIELDS += ("customer_part_number",)
 CONTRACT = "bom-csv-v1"
 
 # 归一化后(小写/空白合并)的表头别名 -> 合同字段
@@ -75,6 +76,7 @@ ALIASES = {
     "位号": "refdes", "元件位号": "refdes", "元件编号": "refdes", "器件位号": "refdes",
     # 料号
     "part number": "part_number", "partnumber": "part_number", "part no": "part_number",
+    "cpn": "customer_part_number", "customer part number": "customer_part_number", "客户料号": "customer_part_number",
     "pn": "part_number", "ipn": "part_number", "internal part number": "part_number",
     "item part number": "part_number",
     "料号": "part_number", "物料编码": "part_number", "物料号": "part_number",
@@ -262,8 +264,14 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
             values["sourcing_role"]=role
 
         ref_cell = values.get("refdes", "")
+        from src.domain.bom_scope import nonplacement_reason
+        scope = nonplacement_reason(values)
         refs = _audit_refs(ref_cell) if audit else _split_refs(ref_cell)
         if not refs:
+            if scope:
+                stats.setdefault("nonplacement_rows", []).append(dict(values, source_row=offset+1,
+                    placement_applicable=False, scope_reason=scope, location_status="无板上位置，不适用"))
+                continue
             stats["skipped_no_refdes"] += 1
             if ref_cell or audit:
                 warnings.append(f"第 {offset + 1} 行位号为空, 已跳过")
@@ -273,12 +281,12 @@ def _extract_rows(matrix, header_index, mapping, strict, warnings, stats):
         quantity = _parse_quantity(values.get("quantity", ""))
         if audit:
             raw_qty = values.get("quantity", "")
-            quantity_state = "missing" if not raw_qty else "invalid" if quantity is None else "conflict" if quantity != len(refs) else "confirmed"
+            quantity_state = "not_applicable" if scope else "missing" if not raw_qty else "invalid" if quantity is None else "conflict" if quantity != len(refs) else "confirmed"
             stats.setdefault("quantity_checks", []).append(dict(source_row=offset+1, refdes_text=ref_cell,
                 declared=quantity, raw_quantity=raw_qty, expanded_count=len(refs), status=quantity_state))
             if quantity_state == "invalid":
                 warnings.append(f"第 {offset+1} 行数量无效：{raw_qty}")
-        if quantity is not None and quantity != len(refs):
+        if not scope and quantity is not None and quantity != len(refs):
             message = f"第 {offset + 1} 行数量 {quantity} 与位号数 {len(refs)} 不一致"
             if strict and not audit:
                 raise ValueError("BOM " + message + " (" + ref_cell + ")")
@@ -420,7 +428,7 @@ def _read_bom(path, strict=None):
     stats["header_row"] = header_index + 1
     strict = (fmt == "csv") if strict is None else strict if strict == "audit" else bool(strict)
     rows = _extract_rows(matrix, header_index, mapping, strict, warnings, stats)
-    if not rows:
+    if not rows and not stats.get("nonplacement_rows"):
         raise ValueError("BOM 没有读到任何位号 (表头行 " + str(header_index + 1) + ")")
     part_numbers = sorted({str(row.get("part_number") or "").strip().upper()
                            for row in rows if str(row.get("part_number") or "").strip()})
@@ -428,6 +436,7 @@ def _read_bom(path, strict=None):
         "contract": CONTRACT, "format": fmt, "sheet": sheet,
         "header_row": header_index + 1, "rows": rows, "warnings": warnings,
         "columns": columns, "unmapped": unknown, "stats": stats,
+        "nonplacement_rows": stats.get("nonplacement_rows", []),
         "part_numbers": part_numbers,
     }
 

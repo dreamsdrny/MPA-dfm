@@ -79,16 +79,33 @@ def read_ipc356(path):
     path=Path(path);text=read_bounded(path,64*1024*1024).decode("ascii",errors="strict")
     if not re.search(r"(?m)^P\s+UNITS\s+CUST\s+[01]\s*$",text):raise ValueError("IPC网表必须明确UNITS CUST 0/1")
     if not any(line.startswith("999") for line in text.splitlines()):raise ValueError("IPC网表缺999结束记录")
+    aliases={}
+    for line in text.splitlines():
+        match=re.match(r"^P\s+NNAME(\S+)\s+(.+?)\s*$",line)
+        if match:
+            alias,value=match[1],match[2]
+            if alias in aliases and aliases[alias]!=value:raise ValueError("IPC长网名别名声明冲突："+alias)
+            aliases[alias]=value
     with warnings.catch_warnings(record=True) as caught:
         data=Netlist.from_string(text,str(path))
     rows=[]
     for record in data.test_records:
         checkpoint()
         if len(rows)>=500_000:raise ValueError("IPC网表记录超过预算")
-        rows.append(dict(kind="VIA" if record.is_via else "PIN",net=record.net_name or "",refdes=record.ref_des or "",pin=str(getattr(record,"pin",None) or record.pin_num or ""),
+        raw_net=record.net_name or ""
+        resolved_net=aliases.get(raw_net,raw_net)
+        rows.append(dict(kind="VIA" if record.is_via else "PIN",net=resolved_net,raw_net=raw_net,
+            net_alias_source="IPC P NNAME" if raw_net in aliases else "",refdes=record.ref_des or "",pin=str(getattr(record,"pin",None) or record.pin_num or ""),
             x_mm=record.unit.convert_to(MM,record.x) if record.x is not None else None,
-            y_mm=record.unit.convert_to(MM,record.y) if record.y is not None else None,layer="IPC356",source=str(path.resolve())))
+            y_mm=record.unit.convert_to(MM,record.y) if record.y is not None else None,
+            access_layer=record.access_layer,plated=record.is_plated,
+            hole_diameter_mm=record.unit.convert_to(MM,record.hole_dia) if record.hole_dia is not None else None,
+            width_mm=record.unit.convert_to(MM,record.w) if record.w is not None else None,
+            height_mm=record.unit.convert_to(MM,record.h) if record.h is not None else None,
+            rotation_rad=record.rotation,original_unit=str(record.unit),
+            connected=record.is_connected,pad_type=record.pad_type.name if record.pad_type else None,
+            layer="IPC356",source=str(path.resolve())))
     if not rows:raise ValueError("IPC356没有可读取测试记录")
     notices=[str(w.message) for w in caught][:30]
-    inv=inventory(data.net_names(),rows,"导入IPC-D-356网表："+path.name,warnings=notices+["独立电气测试点来源；不与其他底图按XY猜网"])
-    return dict(kind="ipc356",source=str(path.resolve()),rows=rows,inventory=inv,warnings=notices,complete=False)
+    inv=inventory({r["net"] for r in rows if r["net"]},rows,"导入IPC-D-356网表："+path.name,warnings=notices+["独立电气测试点来源；不与其他底图按XY猜网"])
+    return dict(kind="ipc356",source=str(path.resolve()),rows=rows,inventory=inv,warnings=notices,complete=False,net_aliases=aliases)

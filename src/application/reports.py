@@ -12,11 +12,13 @@ from src.domain.report_content import (CONTENT_OPTIONS, DEFAULT_CONTENT, describ
                                        normalize_content)
 from src.domain.verdict import VERDICT_LABELS
 from src.adapters.coordination_report import STATUS_LABELS
+from src.domain.report_naming import delivery_report_name, report_source
 
 __all__ = ["OPTIONAL_SHEETS", "OPTIONAL_SHEET_TITLES", "REPORT_FORMATS", "REPORT_LABELS", "STATUS_LABELS",
            "VERDICT_LABELS", "CONTENT_OPTIONS", "DEFAULT_CONTENT", "describe_content", "full_content",
            "normalize_content", "default_report_name", "excluded_sheets", "export_brd_report",
-           "export_coordination", "export_report", "normalize_selection", "preview_coordination"]
+            "export_coordination", "export_report", "normalize_selection", "preview_coordination",
+            "delivery_report_name", "report_source"]
 
 
 def export_report(kind, path, pcb=None, smt=None, board_meta=None):

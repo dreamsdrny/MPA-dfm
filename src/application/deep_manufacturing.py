@@ -52,13 +52,19 @@ def _gerber_layout(source):
     from src.adapters.gerber_export import gerber_files
     from src.adapters.gerber_analysis import read_film
     from src.adapters.gerber_analysis import identify_layer
-    films=[]
+    films=[];parse_warnings=[];outline_lines=[];outline_count=0
     with staged_gerbers(source) as folder:
         for path in gerber_files(folder):
             checkpoint()
             with path.open(encoding="ascii",errors="replace") as handle:
-                if identify_layer(path,handle.read(20000))=="unknown":continue
+                if identify_layer(path,handle.read(20000))=="unknown":
+                    parse_warnings.append("未识别Gerber层角色，联合覆盖不完整："+path.name)
+                    continue
             film=read_film(path)
+            parse_warnings.extend(film.get("warnings", []))
+            if film["role"] == "outline":
+                outline_count += 1
+                outline_lines.extend(o["centerline"] for o in film["objects"] if o["dark"] and o.get("centerline") is not None)
             records=[]
             for obj in film["objects"]:
                 shape=obj["geometry"]
@@ -67,9 +73,21 @@ def _gerber_layout(source):
                     width_mm=obj.get("width"),net=obj.get("net", ""),refdes=obj.get("refdes", ""),pin=obj.get("pin", ""),
                     centerline_mm=list(center.coords) if center is not None else None))
             films.append(dict(name=path.relative_to(folder).as_posix(),role=film["role"],copper_index=film.get("copper_index"),feature_count=len(records),
+                brd_alignment=film.get("brd_alignment") is True, original_unit=film.get("original_unit"),
+                native_zero_transform=film.get("native_zero_transform") is True,
                 source=f"{Path(source).resolve()}!/{path.relative_to(folder).as_posix()}",status="parsed",records=records,
                 geometry_wkb=film["geometry"].wkb_hex))
-    return dict(films=films,holes=[],logical_nets={},terminals=[],warnings=["Gerber X2属性不是完整逻辑网表；普通Gerber无法恢复真实网络"])
+    layout=dict(films=films,holes=[],logical_nets={},terminals=[],parse_warnings=parse_warnings,warnings=["Gerber X2属性不是完整逻辑网表；普通Gerber无法恢复真实网络"]+parse_warnings)
+    if outline_count == 1:
+        from src.domain.layout_geometry import board_area
+        profile,error=board_area(outline_lines)
+        if not error and not profile.is_empty:
+            layout["profile"]=dict(geometry_wkb=profile.wkb_hex,status="parsed",source=str(source))
+        else:
+            layout["parse_warnings"].append("Gerber板框未形成有效闭合中心线："+str(error))
+    elif outline_count > 1:
+        layout["parse_warnings"].append("多个Gerber板框来源，联合板框不自动合并")
+    return layout
 
 
 def _connectivity_inputs(layout):
@@ -91,7 +109,8 @@ def _connectivity_inputs(layout):
                 if pin.get("net"):
                     logical.setdefault(pin["net"],[]).append(dict(refdes=component["refdes"],pin=pin["pin"]))
     for film in copper:
-        for record,shape in surviving_features(film):
+        attributed = any(r.get("refdes") and r.get("pin") and r.get("net") for r in film.get("records", []))
+        for record,shape in surviving_features(film, lambda r: bool(r.get("refdes") and r.get("pin") and r.get("net"))) if attributed else ():
             if record.get("refdes") and record.get("pin") and record.get("net") and record.get("polarity")=="P":
                 terminals.append(dict(id=record["refdes"]+"."+record["pin"],refdes=record["refdes"],pin=record["pin"],
                     net=record["net"],layer=film["name"],geometry_wkb=shape.wkb_hex))
@@ -99,7 +118,8 @@ def _connectivity_inputs(layout):
     for film in films:
         if film["role"]!="drill":
             continue
-        for record,surviving in surviving_features(film):
+        has_widths=any(r.get("width_mm") is not None and r.get("polarity")=="P" for r in film.get("records",[]))
+        for record,surviving in surviving_features(film, lambda r:r.get("width_mm") is not None) if has_widths else ():
             if record.get("geometry_wkb") and record.get("polarity")=="P":
                 # Matrix DRILL alone doesn't establish plated/nonplated.
                 plated={"plated":True,"non_plated":False,"via":True}.get(str(record.get("attributes",{}).get(".drill","")).lower())
@@ -114,8 +134,20 @@ def _connectivity_inputs(layout):
 
 
 def analyze_deep_source(imported, request, progress=None):
-    from src.domain.layer_measurements import measure_layer_width,measure_layer_spacing
-    from src.domain.net_connectivity import check_connectivity
+    from src.infrastructure.isolated import isolated_call
+    from src.infrastructure.cancellation import current_token
+    token=current_token()
+    # Preprocessing (polarity survival, graph anchors, view generation) can be
+    # expensive too. Layer timeouts alone do not bound these GEOS operations.
+    # A child has no task token, so nested readers run directly there rather
+    # than trying to spawn grandchildren from a daemon process.
+    if token is not None and getattr(token,"isolate_parsers",False):
+        if progress:progress("深度制造整体检查（180秒阶段预算；超时保留未完成，不作通过）")
+        return isolated_call(__name__,"_analyze_deep_source",(imported,request),timeout=180)
+    return _analyze_deep_source(imported,request,progress)
+
+
+def _analyze_deep_source(imported, request, progress=None):
     from src.domain.layout_geometry import ScanLimits
     from src.domain.geometry_view import build_view_model
     from src.application.parameter_snapshot import attach_parameter_snapshot
@@ -212,8 +244,18 @@ def analyze_deep_source(imported, request, progress=None):
                 min_declared_width=None,min_boundary_width=None,min_neck_width=None,stats=dict(complete=False),
                 warnings=["该层解析不完整，不报告子集为整层最小值"],scope="解析不完整；仅可查看子集"))
             continue
-        observed=measure_layer_width(final,declared,limits,checkpoint)
-        spacing=measure_layer_spacing(final,limits,checkpoint)
+        from src.infrastructure.isolated import isolated_call
+        try:
+            observed=isolated_call("src.domain.layer_measurements","measure_layer_width",(final,declared,limits),timeout=20)
+        except ValueError as exc:
+            if not any(token in str(exc) for token in ("预算","内存","资源","异常退出")):raise
+            observed=dict(min_declared_width=None,min_boundary_width=None,min_neck_width=None,
+                stats=dict(complete=False),warnings=["宽度/颈宽未完成："+str(exc)],scope="宽度/颈宽时间或资源预算耗尽；不返回局部极值冒充全层")
+        try:
+            spacing=isolated_call("src.domain.layer_measurements","measure_layer_spacing",(final,limits),timeout=20)
+        except ValueError as exc:
+            if not any(token in str(exc) for token in ("预算","内存","资源","异常退出")):raise
+            spacing=dict(min_component_spacing=None,stats=dict(complete=False),warnings=["铜间距未完成："+str(exc)],scope="铜间距时间或资源预算耗尽")
         observed["min_component_spacing"]=spacing["min_component_spacing"]
         observed["spacing_stats"]=spacing["stats"]
         observed["warnings"].extend(spacing["warnings"])
@@ -254,8 +296,14 @@ def analyze_deep_source(imported, request, progress=None):
         f.get("status")=="parsed" for f in copper)
     if request.kind=="ipc2581" and layout.get("layer_order_complete") is not True:
         declarations["barrels_complete"]=False
-    connectivity=check_connectivity(copper,terminals,barrels,logical,declarations=declarations,
-                                  net_ties=request.options.get("net_ties",[]),limits=limits,checkpoint=checkpoint)
+    from src.infrastructure.isolated import isolated_call
+    try:
+        connectivity=isolated_call("src.domain.net_connectivity","check_connectivity",(copper,terminals,barrels,logical),
+            dict(declarations=declarations,net_ties=request.options.get("net_ties",[]),limits=limits),timeout=30)
+    except ValueError as exc:
+        if not any(token in str(exc) for token in ("预算","内存","资源","异常退出")):raise
+        connectivity=dict(findings=[],gaps=["物理铜连通检查未完成："+str(exc)],complete=False,net_summaries=[],nodes=0,
+                          candidates=0,net_count=len(logical),scope="时间或资源预算耗尽，不声明全网通过")
     for row in connectivity["findings"]:
         locations.append(dict(row,field=row["check_key"],source=request.source,brd_alignment=False))
     result.setdefault("problem_locations",[]).extend(locations)
@@ -324,13 +372,16 @@ def analyze_deep_source(imported, request, progress=None):
     net_items=[]
     net_stats={}
     for f in copper:
+        attributed=any(r.get("net") and r.get("polarity")=="P" for r in f.get("records",[]))
+        if not attributed:
+            continue
         cleared_after={}
         from shapely.geometry import GeometryCollection,LineString
         clears=GeometryCollection()
         for record in reversed(f.get("records",[])):
             if record.get("polarity")=="N":clears=clears.union(from_wkb(record["geometry_wkb"]))
             else:cleared_after[id(record)]=clears
-        for r,shape in surviving_features(f):
+        for r,shape in surviving_features(f, lambda r:bool(r.get("net"))) if attributed else ():
             if r.get("net") and r.get("polarity")=="P":
                 if shape.is_empty:
                     continue

@@ -28,7 +28,11 @@ def detect_primary_kind(path):
     from src.application.source_bundle import is_odb_source
     p=Path(path)
     if p.suffix.lower()==".brd":return "brd"
-    if p.is_dir() or p.suffix.lower() in (".zip",".tgz",".tar",".gz",".odb",".odb++"):
+    if p.suffix.lower()==".rar":
+        from src.infrastructure.rar_input import is_rar
+        if not is_rar(p):raise ValueError("RAR文件头无效；请提供有效Gerber压缩包")
+        return "gerber"  # do not decompress a whole solid archive on the UI thread
+    if p.is_dir() or p.suffix.lower() in (".zip",".rar",".tgz",".tar",".gz",".odb",".odb++"):
         return "odb" if is_odb_source(p) else "gerber"
     with p.open("rb") as handle:header=handle.read(20000)
     if b"<IPC-2581" in header:return "ipc2581"
@@ -37,7 +41,7 @@ def detect_primary_kind(path):
     return None
 
 
-def import_gerber_set(paths):
+def import_gerber_set(paths,*,include_nc=False):
     """Stage only explicitly selected .art files; retain original file hashes."""
     from src.application.deep_manufacturing import import_deep_source
     paths=[Path(p).resolve() for p in paths]
@@ -48,15 +52,22 @@ def import_gerber_set(paths):
     if total>512*1024*1024 or any(p.stat().st_size>128*1024*1024 for p in paths):raise ValueError("所选Gerber总量/单文件超过读取预算")
     from src.adapters.gerber_export import _has_gerber_header
     for p in paths:
-        if not _has_gerber_header(p):raise ValueError("所选文件不是明确Gerber："+p.name)
+        if not _has_gerber_header(p):
+            if not include_nc:raise ValueError("所选文件不是明确Gerber："+p.name)
+            from src.adapters.pcb_input_detection import detect_input
+            if detect_input(p)!="nc_file":raise ValueError("所选文件不是明确Gerber/NC："+p.name)
     folder=Path(mkdtemp(prefix="mpa-selected-films-"))
     import shutil
     from src.infrastructure.snapshots import fingerprint
-    for p,source in zip(paths,sources):
-        checkpoint();target=folder/p.name;shutil.copy2(p,target)
-        if fingerprint(target)["sha256"]!=source["sha256"]:raise ValueError("Gerber复制期间来源变化")
-    payload=import_deep_source(folder,"gerber")
-    verify_sources(sources);payload["sources"].extend(sources)
+    try:
+        for p,source in zip(paths,sources):
+            checkpoint();target=folder/p.name;shutil.copy2(p,target)
+            if fingerprint(target)["sha256"]!=source["sha256"]:raise ValueError("Gerber复制期间来源变化")
+        payload=import_deep_source(folder,"gerber")
+        verify_sources(sources);payload["sources"].extend(sources)
+    except BaseException:
+        shutil.rmtree(folder)  # only this function's private staging directory
+        raise
     payload["selected_paths"]=[str(p) for p in paths]
     return payload
 
@@ -73,14 +84,29 @@ def _component_inventory(imported):
 
 def _bom_manufacturing(result,bom,imported):
     from src.domain.pcb_materials import compare_components
+    from src.domain.bom_association import nonplacement_association,association_graph
+    from src.application.source_identity import register_geometry
+    frame=register_geometry(result,imported["source"],imported["kind"],[])
     actual,complete=_component_inventory(imported)
     rows=compare_components(bom["rows"],actual,label="BOM/"+imported["kind"].upper()+" 制造器件核对",complete=complete)
+    rows.extend(dict(nonplacement_association(row),item="BOM非贴装物料") for row in bom.get("nonplacement_rows",[]))
+    for row in rows:
+        row.update(comparison_source=imported["source"],selected_step=imported.get("data",{}).get("selected_step"),
+                   coordinate_frame_id=frame,source_id=frame)
     quality=[]
     for warning in bom.get("warnings",[]):quality.append(dict(rule="BOM数据质量",reason=warning,status="review",source=bom["input_fingerprints"][0]["path"]))
-    findings=[dict(rule=row["item"],reason="；".join(row["issues"]),refdes=row["refdes"],status="review",severity="medium",source=bom["input_fingerprints"][0]["path"]) for row in rows]+quality
+    findings=[dict(rule=row["item"],reason="；".join(row["issues"]),refdes=row["refdes"],
+        status="fail" if row["status"]=="conflict" else "review",severity="high" if row["status"]=="conflict" else "medium",
+        x_mm=row.get("x_mm"),y_mm=row.get("y_mm"),side=row.get("side",""),source=bom["input_fingerprints"][0]["path"])
+        for row in rows if row["status"] in ("review","conflict")]+quality
     result["manufacturing_bom_analysis"]=dict(rows=rows,findings=findings,total=len(bom["rows"]),manufacturing_total=len(actual),
+        association_graph=association_graph(rows,bom["input_fingerprints"][0]["path"]+"!"+imported["source"]),
         inventory_kind=imported["kind"]+"_components",inventory_complete=complete,brd_identity_verified=False,
-        path=bom["input_fingerprints"][0]["path"],scope="精确位号/明确属性对照；不要求BRD，但未证明跨文件同版身份；不是SMT验证")
+        comparison_source=imported["source"],selected_step=imported.get("data",{}).get("selected_step"),
+        refdes_matched=sum(r.get("refdes_status")=="associated" for r in rows),
+        placement_total=sum(r.get("placement_applicable",True) and bool(r.get("supplied_records")) for r in rows),
+        nonplacement_total=sum(r["status"]=="not_applicable" for r in rows),
+        path=bom["input_fingerprints"][0]["path"],scope="精确位号/明确属性对照；无需Gerber几何；物料、装配和物理模型分层记录；未证明跨文件同版身份；不是SMT验证")
     for check in bom.get("stats",{}).get("quantity_checks",[]):
         if check.get("status") in ("invalid","conflict"):
             result.setdefault("items",[]).append(dict(category="BOM自身数据质量",item="数量与展开位号不一致",field="bom_quantity",status="fail",design=check.get("expanded_count"),capability=check.get("declared"),unit="count",source="BOM",message=f"原始行{check.get('source_row')}；数量声明与展开位号不一致"))
@@ -93,8 +119,21 @@ def _bom_manufacturing(result,bom,imported):
             issue.update(status="fail",picture=False,source_detail=bom["input_fingerprints"][0]["path"])
             result.setdefault("issues",[]).append(issue)
     for finding in findings:
-        result.setdefault("items",[]).append(dict(category="制造资料核对",item=finding["rule"],field="manufacturing_bom",status="warn_limit",design=None,capability=None,
-            unit="",source="BOM/制造资料",message=finding["reason"],refdes=finding.get("refdes","")))
+        result.setdefault("items",[]).append(dict(category="制造资料核对",item=finding["rule"],field="manufacturing_bom",status="fail" if finding["status"]=="fail" else "warn_limit",design=None,capability=None,
+            unit="",source="BOM/制造资料",message=finding["reason"],refdes=finding.get("refdes",""),x_mm=finding.get("x_mm"),y_mm=finding.get("y_mm")))
+        from src.domain.finding_identity import identity,tag_finding
+        point=tag_finding(dict(finding,item=finding["rule"],field="manufacturing_bom",unit="",required=None,
+            comparison_source=imported["source"],note=finding["reason"],
+            rule_id=identity("rule-",[finding["rule"],finding["reason"],imported["source"],imported.get("data",{}).get("selected_step")]),
+            coordinate_system=imported["kind"],coordinate_source=imported["source"],
+            coordinate_frame_id=frame,source_id=frame))
+        result.setdefault("problem_locations",[]).append(point)
+        issue=make_issue("MBOM-"+str(len(result.get("issues",[]))+1),"制造资料核对",finding["rule"],"高" if finding["status"]=="fail" else "中",finding["reason"],
+            suggestion="分别核对BOM与所选制造step位号/属性、DNP；非贴装物料无板上位置；核实同版，不与BRD坐标混用",status=finding["status"])
+        issue.update(rule_id=point["rule_id"],member_ids=[point["finding_id"]],picture=False,
+            refdes=finding.get("refdes",""),source_detail=point["source"],source_id=frame,
+            coordinate_frame_id=frame,comparison_source=imported["source"])
+        result.setdefault("issues",[]).append(issue)
     result.setdefault("input_fingerprints",[]).extend(bom["input_fingerprints"])
     result.setdefault("release_blockers",[]).append("BOM/制造器件核对已执行；未证明BRD身份、同版声明或完整装配几何")
     result.setdefault("geometry_coverage",[]).append(dict(rule="manufacturing_bom_inventory",status="partial",checked=len(rows),note="无需BRD即可对照所选制造step器件；同版身份仍需确认"))
@@ -122,14 +161,18 @@ def attach_materials(payload,imported,settings,bom_path="",progress=None,*,analy
     actual,complete=_component_inventory(imported) if imported["kind"]!="brd" else (result.get("native_extraction",{}).get("components",[]),result.get("native_extraction",{}).get("components_complete") is True)
     models=payload.setdefault("models",[])
     if payload.get("model") and not models:models.append(dict(label=imported["kind"].upper()+"："+Path(imported["source"]).name,model=payload["model"]))
+    if imported["kind"]=="brd" and not any(r["model"].get("source")==imported["source"] for r in models):
+        from src.application.native_board_view import native_board_model
+        native_model=native_board_model(result)
+        if native_model:models.append(dict(label="BRD原生器件："+Path(imported["source"]).name,model=native_model))
     ledger=[];comparisons=[];net_rows=[]
     primary_network=deepcopy(result.get("net_inventory") or {})
     inventories=deepcopy(primary_network.get("alternatives") or ([primary_network] if primary_network else []))
     original_manufacturing=next((r for r in [imported,*supplements] if r["kind"]=="odb"),None) or next((r for r in [imported,*supplements] if r["kind"]=="ipc2581"),None)
-    bom_inventory=original_manufacturing or next((r for r in supplements if r["kind"]=="coordinates"),None)
-    if bom_path and imported["kind"]!="brd":
+    bom_inventory=original_manufacturing or next((r for r in supplements if r["kind"]=="coordinates" and not r.get("native_run_brd_sha256")),None)
+    if bom_path:
         if bom_inventory:_bom_manufacturing(result,inspect_bom(bom_path),bom_inventory)
-        else:
+        elif imported["kind"]!="brd":
             from src.application.source_bundle import attach_bom
             attach_bom(result,bom_path,{})
     if not actual and original_manufacturing:actual,complete=_component_inventory(original_manufacturing)

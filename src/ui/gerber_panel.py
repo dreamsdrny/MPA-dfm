@@ -147,7 +147,7 @@ class GerberPanel(ttk.Frame):
 
     def browse_file(self):
         path = filedialog.askopenfilename(parent=self, title="导入 Gerber 文件或压缩包", filetypes=[
-            ("Gerber / 压缩包", "*.gbr *.ger *.gerber *.grb *.gbx *.pho *.art *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.gm* *.g[0-9]* *.zip *.tgz *.tar *.gz"),
+            ("Gerber / 压缩包", "*.gbr *.ger *.gerber *.grb *.gbx *.pho *.art *.gtl *.gbl *.gts *.gbs *.gto *.gbo *.gko *.gm* *.g[0-9]* *.zip *.rar *.tgz *.tar *.gz"),
             ("所有文件", "*.*")])
         if path:
             self.load(path)

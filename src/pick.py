@@ -547,7 +547,25 @@ def locate_failures(result: dict, inventory: dict, limit: Optional[int] = None) 
             "count": None, "coords": [], "located": False, "note": "",
             "field": field,
         }
-        if field.startswith("min_annular_ring") and holes:
+        if field in ("bom_consistency", "manufacturing_bom", "bom_quantity", "bom_duplicate_refdes"):
+            ref = str(it.get("refdes") or "").strip().upper()
+            associations = ((result.get("bom_analysis") or {}).get("rows", []) if field == "bom_consistency"
+                            else (result.get("manufacturing_bom_analysis") or {}).get("rows", []))
+            linked = [r for r in associations if ref and str(r.get("refdes", "")).strip().upper() == ref]
+            if len(linked) == 1 and linked[0].get("placement_applicable") is False:
+                row["note"] = "无板上位置，不适用"
+            else:
+                # Use a unique identity, never nearest geometry or the first duplicate.
+                candidates = linked or [c for c in inventory.get("components", [])
+                    if ref and str(c.get("refdes", "")).strip().upper() == ref]
+                point = candidates[0] if len(candidates) == 1 else {}
+                import math
+                if all(type(point.get(k)) in (int, float) and math.isfinite(point[k]) for k in ("x_mm", "y_mm")):
+                    row.update(coords=[dict(point, refdes=it.get("refdes", ref))], count=1, located=True,
+                               note="按唯一位号关联器件原点；BOM核对无需Gerber几何")
+                else:
+                    row["note"] = "未取得唯一器件坐标；位号/料号核对无需Gerber；核对器件清单来源"
+        elif field.startswith("min_annular_ring") and holes:
             cap = it.get("capability")
             sized = [h for h in holes if h.get("pad_mm") and h.get("drill_mm")]
             if field == "min_annular_ring":

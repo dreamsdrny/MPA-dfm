@@ -15,6 +15,21 @@ def import_source(path,kind,step=None):
 
 
 def analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=None):
+    payload = _analyze_source(imported, settings, bom_path, smt_snapshot, progress)
+    if not settings.get("multi_source") and not settings.get("_joint_child"):
+        from src.application.pcb_joint_analysis import attach_joint_analysis
+        from src.application.pcb_materials import _save_run
+        payload = attach_joint_analysis(payload,[imported,*settings.get("supplements",[])],settings,bom_path,progress=progress)
+        if settings.get("output_dir"):
+            _save_run(payload["result"],settings["output_dir"])
+    return payload
+
+
+def _analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=None):
+    if settings.get("multi_source"):
+        if smt_snapshot is not None:raise ValueError("多来源资料集仅开放PCB检查，SMT未验证")
+        from src.application.pcb_multi_source import analyze_sources
+        return analyze_sources(imported,settings,bom_path,progress)
     verify_sources(imported["sources"])
     settings=deepcopy(settings)
     verify_sources(settings.get("stackup_sources",[]))
@@ -129,7 +144,7 @@ def analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=None
         verify_sources(settings.get("stackup_sources",[]))
         verify_sources(settings.get("bom_sources",[]))
         from src.application.pcb_materials import attach_materials
-        payload=attach_materials(payload,imported,settings,progress=progress)
+        payload=attach_materials(payload,imported,settings,bom_path,progress=progress)
         return payload
     try:
         payload["model"]=result_view(result,"gerber")["model"]
@@ -146,7 +161,7 @@ def analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=None
     verify_sources(settings.get("bom_sources",[]))
     verify_sources(settings.get("options",{}).get("configuration_sources",[]))
     from src.application.pcb_materials import attach_materials
-    payload=attach_materials(payload,imported,settings,progress=progress)
+    payload=attach_materials(payload,imported,settings,bom_path,progress=progress)
     return payload
 
 

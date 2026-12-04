@@ -257,12 +257,17 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
         else:
             workbook = Path(tmp) / "report.xlsx"
             report_pcb, report_smt = pcb, smt
-            if ext in (".xlsx", ".html") and board_meta.get("hide_low_priority"):
+            # delivery_v3 owns filtering and its hidden/gap counters. Filtering
+            # here first would erase the evidence needed by the slim Main.
+            delivery_review=board_meta.get("report_style")=="delivery_v3" and report_layout in ("concise","detailed")
+            if ext in (".xlsx", ".html") and board_meta.get("hide_low_priority") and not delivery_review:
                 report_pcb, report_smt = filter_report_priority(
                     pcb, smt, board_meta.get("report_keep_low_priority"))
             if report_layout in ("concise","detailed"):
                 from src.adapters.review_report import build_review_workbook
                 book=build_review_workbook(kind,report_pcb,report_smt,board_meta)
+                from src.adapters.pcb_joint_report import append_joint_sheets
+                append_joint_sheets(book, report_pcb)
                 try:format_workbook(book).save(workbook)
                 finally:book.close()
             elif kind == "smt":
@@ -272,7 +277,8 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
                 format_workbook(loaded).save(workbook)
                 loaded.close()
             elif kind == "pcb":
-                format_workbook(build_dfm_workbook(report_pcb, board_meta, exclude_sheets=excluded)).save(workbook)
+                from src.adapters.pcb_joint_report import append_joint_sheets
+                format_workbook(append_joint_sheets(build_dfm_workbook(report_pcb, board_meta, exclude_sheets=excluded),report_pcb)).save(workbook)
             else:
                 format_workbook(build_combined_workbook(report_pcb, report_smt, board_meta, exclude_sheets=excluded)).save(workbook)
             if ext == ".xlsx":
@@ -476,7 +482,7 @@ def _write_csv(path, kind, pcb, smt, board_meta):
             for row in pcb.get("problem_locations", []):
                 write("问题坐标", "PCB", pcb, row)
             for name,rows in (("制造BOM核对",pcb.get("manufacturing_bom_analysis",{}).get("rows",[])),("器件坐标核对",pcb.get("placement_comparison",[])),("IPC端子核对",pcb.get("ipc_terminal_comparison",[]))):
-                for row in rows:write(name,"PCB",pcb,dict(row,item=name,note="；".join(row.get("issues",[])) or row.get("note","")))
+                for row in rows:write(name,"PCB",pcb,dict(row,item=name,note="；".join(row.get("issues",[])+row.get("verification_notes",[])) or row.get("note","")))
             for row in pcb.get("hole_measurements", []):
                 write("孔工艺实测", "PCB", pcb, dict(row, note=row.get("note", "")+"；规则来源："+row.get("rule_source", "")))
             for row in pcb.get("manufacturing_measurements", []):
@@ -489,8 +495,9 @@ def _write_csv(path, kind, pcb, smt, board_meta):
                 write("BOM核对问题", "PCB", pcb, dict(item=row.get("rule"), status=row.get("status"),
                     source=row.get("source"), refdes=row.get("refdes"), note=row.get("reason", "")))
             for row in (pcb.get("bom_analysis") or {}).get("rows", []):
-                write("BOM/BRD器件身份", "PCB", pcb, dict(item=row.get("refdes"), status=row.get("status"),
-                    note="分类："+row.get("object_role", "component")+"；"+"；".join(row.get("issues", [])), source=(pcb.get("bom_analysis") or {}).get("path", "")))
+                write("BOM/BRD器件身份", "PCB", pcb, dict(row,item=row.get("refdes"), status=row.get("status"),
+                    note="分类："+row.get("object_role", "component")+"；"+(row.get("note") or "；".join(row.get("issues", [])+row.get("verification_notes",[]))),
+                    source=(pcb.get("bom_analysis") or {}).get("path", "")))
             for row in (pcb.get("bom_analysis") or {}).get("quantity_checks", []):
                 write("BOM数量与展开位号", "PCB", pcb, dict(item=row["refdes_text"], status=row["status"],
                     measured=row["expanded_count"], capability=row["declared"], unit="count", note="BOM原始行："+str(row["source_row"])))
