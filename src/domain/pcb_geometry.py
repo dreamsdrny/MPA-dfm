@@ -24,7 +24,7 @@ def _limit(options, key):
 
 
 def supplemental_checks(available, hole_records, outline, capability, layers, options, limits,
-                        emit, pairs, coverage, errors, *, object_rule_bundle):
+                        emit, pairs, coverage, errors, *, object_rule_bundle, design_rule_bundle):
     """由上层统一控制问题预算；跨文件比较只使用明确对齐的数据。"""
     if not isinstance(options.get("limits", {}), dict):
         raise ValueError("limits 必须为板厂确认的毫米能力对象")
@@ -339,3 +339,9 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
                                          "object_id", "other_object_id", "padstack", "rule_source", "rule_sha256")})
     coverage.extend(extra["coverage"])
     errors.extend(extra["errors"])
+    # Internal design rules (pcb_design_rules.yaml) run by default for every factory.
+    from src.domain.pcb_design_checks import scan_design_rule_checks
+    scan_design_rule_checks(available, hole_records, outline, capability, layers, options, limits,
+                            emit, pairs, coverage, errors, design_rule_bundle=design_rule_bundle,
+                            pads=objects, pad_complete=pad_data.get("complete") is True,
+                            object_pad_spacing_active=object_rule_bundle[0].get("pad_to_pad_mm") is not None)

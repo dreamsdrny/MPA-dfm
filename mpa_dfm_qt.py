@@ -14,6 +14,7 @@ def main(argv=None):
     parser.add_argument("--check-deployment")
     parser.add_argument("--check-joint")
     parser.add_argument("--check-bom")
+    parser.add_argument("--check-design-rules")
     parser.add_argument("--bom")
     parser.add_argument("--native-snapshot")
     parser.add_argument("--odb-inventory")
@@ -26,10 +27,10 @@ def main(argv=None):
     try:
         context=prepare_startup(license_path=args.license,ui_backend="qt")
     except (OSError,ValueError) as exc:
-        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom:
+        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules:
             from src.application.qt_settings import save_diagnostic
             from pathlib import Path
-            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom)
+            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules)
             output.parent.mkdir(parents=True,exist_ok=True)
             save_diagnostic(output,dict(valid=False,error=str(exc)))
             return 1
@@ -63,6 +64,14 @@ def main(argv=None):
         result=check_bom_links(bom_path=args.bom or "",native_snapshot=args.native_snapshot or "",
                                odb_path=args.odb_inventory or "",step=args.step)
         output=Path(args.check_bom);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
+        return 0 if result["valid"] else 1
+    if args.check_design_rules:
+        from src.application.design_rules_diagnostic import check_design_rules
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_design_rules()
+        output=Path(args.check_design_rules);output.parent.mkdir(parents=True,exist_ok=True)
         save_diagnostic(output,result)
         return 0 if result["valid"] else 1
     from src.ui.qt_workbench import QtWorkbench

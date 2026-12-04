@@ -10,7 +10,8 @@ from src.domain.layout_geometry import (ScanBudgetExceeded, annular_ring, copper
 
 
 def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, outline,
-                       capability, layers, options, limits, *, drills=(), drill_errors=(), object_rule_bundle):
+                       capability, layers, options, limits, *, drills=(), drill_errors=(), object_rule_bundle,
+                       design_rule_bundle):
     checks, errors, stats, coverage, densities, balance, drill_layers = [], [], [], [], [], [], []
     truncated = False
 
@@ -220,7 +221,8 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
                           note="仅明确镀孔跨度端点；内层功能盘/非功能盘依赖焊盘栈和网络属性"))
     from src.domain.pcb_geometry import supplemental_checks
     supplemental_checks(available, hole_records, outline, capability, layers, options, limits,
-                         emit, pairs, coverage, errors, object_rule_bundle=object_rule_bundle)
+                         emit, pairs, coverage, errors, object_rule_bundle=object_rule_bundle,
+                         design_rule_bundle=design_rule_bundle)
     from src.domain.hole_manufacturing import scan_hole_manufacturing
     process_holes = [dict(hole, source=drill["path"], brd_alignment=drill.get("brd_alignment", False))
                      for drill, hole in hole_records]

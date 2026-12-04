@@ -62,12 +62,24 @@ def geometry_template(brd_path, drill_directory=""):
                                       complete=False, vias=[]),
                     layer_roles={}, outline_role=None, native_odb_step=None, native_odb_alignment_confirmed=False, manufacturing_measurements=[],
                     test_pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, pads=[]),
-                    trace_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, traces=[])),
+                    trace_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, traces=[]),
+                    design_rules={},
+                    component_bounds=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
+                                          complete=False, bounds=[]),
+                    component_packages={},
+                    protective_tape=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
+                                         critical_pads=[], regions=[]),
+                    laser_mark_regions=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, regions=[]),
+                    panel_declaration=None),
                 _measurement_instructions=[
                     "manufacturing_measurements每条需capability_path/value/unit/source/scope/confirmed:true，来源应为真实文件/量测报告；不是软件默认值。",
                     "例如panel/max_set二维mm值、plug_hole/resin_plug_depth百分比、routing/min_routing_width毫米；不得把该示例当客户测量。",
                     "Coverlay仅接受X2 Coverlay面别，或layer_roles按相对文件名明确映射coverlay_top/coverlay_bottom，不能将普通阻焊改名冒充。",
                     "pad_geometry/trace_geometry用于Coverlay时需毫米/对齐确认及逐对象coverlay_open_required:true；测试点需明确2wire/4wire方式，不从锡膏圆形猜测。",
+                    "内部设计规则(pcb_design_rules.yaml)默认执行；design_rules仅覆盖明确键，内部基线为建议复核，显式覆盖才硬判。",
+                    "component_bounds需逐器件refdes/side/outline及明确ic/chip类别；component_packages为位号到封装字符串映射，不从焊盘尺寸猜封装。",
+                    "protective_tape需关键焊盘id清单critical_pads与同面胶带覆盖区域regions；laser_mark_regions仅接受显式T面(top)白油块区域。",
+                    "panel_declaration需布尔is_panel与flow_marks清单及来源；未声明拼版状态不从板框尺寸猜测。",
                     "缺数据时仍未获取/待复核；层偏、塞孔深度等需要生产实测，不从BRD/Gerber自动推算。"])
 
 

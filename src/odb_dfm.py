@@ -97,6 +97,47 @@ def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_p
     bundle["checks"].extend(process["checks"])
     bundle["coverage"].extend(process["coverage"])
     errors.extend(process["errors"])
+    # Internal design rules run by default here too (same YAML/provenance contract).
+    from src.adapters.design_configuration import design_rules
+    from src.domain.pcb_design_checks import scan_design_rule_checks
+    from src.domain.layout_geometry import nearby_pairs, ScanBudgetExceeded
+    design_bundle = design_rules(process_options.get("design_rules"))
+    design_limits = ScanLimits(**(scan_limits or {}))
+    design_checks, design_coverage, design_errors, design_stats = [], [], [], []
+
+    def design_emit(film, point, item, field, measured, required, status, note, unit="mm", **attrs):
+        if len(design_checks) >= design_limits.max_findings:
+            if "内部设计规则问题超过报告预算，结果截断" not in design_errors:
+                design_errors.append("内部设计规则问题超过报告预算，结果截断")
+            return
+        design_checks.append(dict(item=item, field=field, measured=round(measured, 6), capability=required,
+                                  status=status, severity="高" if status == "fail" else "中", unit=unit,
+                                  x_mm=round(point.x, 6), y_mm=round(point.y, 6), layer=film["role"],
+                                  source=film["path"], brd_alignment=film.get("brd_alignment", False), note=note, **attrs))
+
+    def design_pairs(shapes, distance, rule):
+        scan = dict(rule=rule)
+        design_stats.append(scan)
+        try:
+            yield from nearby_pairs(shapes, distance, design_limits, scan)
+        except ScanBudgetExceeded as exc:
+            design_errors.append(f"{rule}: {exc}")
+
+    design_holes = [(dict(path=h.get("source", "")), dict(h, index=h.get("id", ""))) for h in process_holes]
+    design_layers = [dict(index=i, outer=i in (1, count)) for i in range(1, count + 1)]
+    scan_design_rule_checks(films, design_holes, outline, {}, design_layers, process_options, design_limits,
+                            design_emit, design_pairs, design_coverage, design_errors,
+                            design_rule_bundle=design_bundle, pads=pads, pad_complete=complete,
+                            object_pad_spacing_active=(bundle["effective_rules"].get("pad_to_pad_mm") is not None))
+    if design_rules(process_options.get("design_rules")) != design_bundle:
+        raise ValueError("内部设计规则在分析期间变化，请重新分析")
+    remaining = max(0, design_limits.max_findings - len(bundle["checks"]))
+    bundle["checks"].extend(design_checks[:remaining])
+    if len(design_checks) > remaining:
+        errors.append("内部设计规则问题超过报告预算，结果截断")
+    bundle["coverage"].extend(design_coverage)
+    bundle["scan_stats"].extend(design_stats)
+    errors.extend(design_errors)
     errors.extend(bundle["errors"])
     bundle["coverage"].append(dict(rule="odb_pad_identity", status="partial" if unknown_pads else
                                   "measured" if pads else "missing", checked=len(pads), missing=unknown_pads,

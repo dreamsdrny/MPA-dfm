@@ -151,8 +151,10 @@ def scan_normalized_layout(layout, design, capability, options=None):
         raise ValueError("焊盘策略未命中原始引脚身份；不按最近坐标猜匹配")
     options.setdefault("pad_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,pads=pads))
     options.setdefault("trace_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,traces=traces))
+    from src.adapters.design_configuration import design_rules
     result=scan_layout_checks(str(Path(layout["source_path"]).parent),films,set(),copper_checks,mask_checks,outline,
-        capability,layers,options,limits,drills=drills,object_rule_bundle=object_rules(options.get("object_rules")))
+        capability,layers,options,limits,drills=drills,object_rule_bundle=object_rules(options.get("object_rules")),
+        design_rule_bundle=design_rules(options.get("design_rules")))
     available={f["role"]:f for f in films}
     for film in films:
         if not film["role"].startswith("silkscreen"):

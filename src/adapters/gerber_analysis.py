@@ -693,6 +693,10 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
             field=first["field"], check_key=first.get("check_key", first["field"]), comparison=first.get("comparison", ""),
             source_id=source_id, coordinate_frame_id=source_id,
             member_ids=[check["finding_id"] for check in checks], source_detail=first["source"])
+        for key in ("rule_source", "rule_sha256"):
+            if first.get(key):
+                result["items"][-1][key] = first[key]
+                result["issues"][-1][key] = first[key]
     result["error_count"] = sum(c["status"] == "fail" for c in result["items"])
     result["warning_count"] = sum(c["status"] == "warn_limit" for c in result["items"])
     result["errors"] = [c.get("message", "") for c in result["items"] if c["status"] == "fail"]
