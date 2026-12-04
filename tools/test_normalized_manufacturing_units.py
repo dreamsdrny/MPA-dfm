@@ -32,7 +32,7 @@ def fake_scan(monkeypatch):
     seen = {}
 
     def scan(folder, films, nets, copper_checks, mask_checks, outline, capability,
-             layers, options, limits, drills=None, object_rule_bundle=None):
+             layers, options, limits, drills=None, object_rule_bundle=None, design_rule_bundle=None):
         seen.update(folder=folder, films=films, copper=copper_checks, mask=mask_checks,
                     outline=outline, drills=drills, options=options, limits=limits)
         return {"checks": [], "coverage": {"complete": False}}
