@@ -52,6 +52,9 @@ def run_gerber_analysis(request):
     verify_sources(request.stackup_sources)
     sources = capture_sources([request.source_path, request.geometry_data])
     sources += list(request.stackup_sources)
+    option_sources=request.geometry_options.get("configuration_sources",[]) if isinstance(request.geometry_options,dict) else []
+    verify_sources(option_sources)
+    sources += list(option_sources)
     rule_hash = capability_fingerprint(request.factory)
     options = {}
     if request.geometry_data:
@@ -85,7 +88,7 @@ def run_gerber_analysis(request):
         verify_sources(sources)
         base = analyze_design(design, request.board_type, request.capability_level, request.factory)
         geometry = analyze_gerbers(folder, request.factory, request.board_type, request.capability_level,
-                                   copper_um=design.get("copper_um", 35), stackup=design.get("stackup"),
+                                   copper_um=design.get("copper_um"), stackup=design.get("stackup"),
                                    layer_count=design.get("layer_count"), geometry_options=options)
         # Replace ephemeral paths with durable source/member labels in reports/previews.
         def source_label(value):

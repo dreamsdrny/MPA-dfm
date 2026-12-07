@@ -57,4 +57,5 @@ def test_same_ipn_multiple_cad_packages_without_bom_footprint_column(tmp_path):
     design=bound_design(tmp_path, [dict(refdes="R1",footprint="0402",side="TOP"),dict(refdes="R2",footprint="0805",side="TOP")])
     doc=load_smt_profile(Path(__file__).resolve().parents[1]/"config/suppliers/smt/smt_capability_lijing.yaml")
     r=analyze_smt_workflow(doc,"automotive",{},design=design,bom_path=str(path))
-    assert any(f["rule"]=="BRD 同料号多封装" and f["status"]=="fail" for f in r["bom_findings"])
+    assert any(f["rule"]=="BRD 同料号多封装" and f["status"]=="review" for f in r["bom_findings"])
+    assert not any(f["rule"]=="BRD 同料号多封装" and f["status"]=="fail" for f in r["bom_findings"])

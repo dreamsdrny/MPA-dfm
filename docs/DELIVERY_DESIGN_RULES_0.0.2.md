@@ -47,4 +47,24 @@
 - 发布验证工具 `tools/verify_design_rules_release.py`（源码一致 + 冻结验收 +
   单 EXE ZIP 读回）。
 
-证据目录与最终回归/验收数字：待本轮完整回归与 EXE 验证完成后填写。
+## 验收证据（已完成）
+
+- 最终全量回归：`output/design_rules/final_full_regression/`，148 个测试文件逐文件
+  进程隔离，**2347 通过 / 0 失败 / 14 跳过**（跳过均为环境相关 UI 用例）。
+  首轮 `full_regression/`（147 文件 / 2360 例 / 0 失败）原样保留；首轮后补充
+  ODB 截断标记、构建身份与验收诊断，最终回归在冻结源码上重跑。
+- EXE：`delivery/EQ_PCB_DFM_0.0.2_Design_Rules_20261204/EQ_PCB_DFM_0.0.2_Design_Rules.exe`
+  sha256 `1af05257cba4c5ae9a7cf2b13fc394e3738de972dde5f0eed9f6920b7ac29a4f`，
+  授权 2026-12-04 → 2027-02-01。
+- 冻结验收：`output/design_rules/frozen_final/verification.json` —— 361 个源码模块
+  与 EXE 内字节码一致，9 类规则 15 项检查全过；单 EXE ZIP
+  `delivery/EQ_PCB_DFM_0.0.2_Design_Rules_20261204.zip`
+  （sha256 `c0af2815ca1a0a90c94c5f4feb5519d85290c19324e853b51a73453309169bb2`）读回验收通过。
+- 授权/Qt 运行验收：`output/design_rules/runtime_final/verification.json` ——
+  有效授权通过；过期/未生效/EXE 不匹配/篡改/缺授权全部正确拒绝；GUI+Qt 验收通过，
+  无 Tk 加载、无旁路文件。
+- 汇总：`output/design_rules/delivery.json`。
+- 规则文件指纹：`b34f8966c674cf242fdabe52fb355aeaddf6c613a131d9bd398a5891befafcf7`。
+
+范围声明：合成资料冻结验收，不证明真实板卡制造放行；`D:\LIbPratice\PCB_LIB`
+物理兼容性仍未验证。

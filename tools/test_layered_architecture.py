@@ -303,7 +303,7 @@ def test_domain_rules_run_without_file_access():
     from src.domain.smt_rules import analyze_smt
     from src.domain.checklist_rules import load_rules, evaluate
     with patch("builtins.open", side_effect=AssertionError("Domain must not read files")):
-        pcb = analyze_design({"min_line_width": .01}, capability={"trace": {"min_line_spacing_by_copper": [
+        pcb = analyze_design({"min_line_width": .01, "copper_um":35}, capability={"trace": {"min_line_spacing_by_copper": [
             {"copper_min_um": 0, "copper_max_um": 100, "line_um": 100, "space_um": 100}]}}, rule_metadata={})
         assert pcb["verdict_code"] == "fail"
         doc = {"meta": {"factory": "test", "revision": "1"}, "path": "memory",

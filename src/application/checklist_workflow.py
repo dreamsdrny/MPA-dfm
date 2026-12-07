@@ -123,7 +123,7 @@ def _default_checklist_name(stem: str) -> str:
 
 def run(*, checklist_path: str = "", output_dir: str = "", brd_path: str = "",
         nets_path: str = "", factory: str = "hongban", board_type: str = "rigid",
-        level: str = "standard", copper_um="35",
+        level: str = "standard", copper_um=None,
         checker: str = "BRD-AI", demo: bool = False, log=None) -> dict:
     os.makedirs(output_dir, exist_ok=True)
     _log(log, "=" * 60, "info")
@@ -153,7 +153,7 @@ def run(*, checklist_path: str = "", output_dir: str = "", brd_path: str = "",
     _log(log, f"  -> 约束 {total_constraints} 条", "success")
 
     # ---- 4 DFM 校验 ----
-    copper_val = normalize_copper_um(copper_um)
+    copper_val = None if copper_um is None or isinstance(copper_um,str) and not copper_um.strip() else normalize_copper_um(copper_um)
 
     _log(log, f"[4/6] DFM 校验 ({factory} {board_type}-{level})...", "info")
     if demo:

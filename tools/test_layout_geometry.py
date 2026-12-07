@@ -117,7 +117,7 @@ class LayoutIntegrationTests(unittest.TestCase):
             path = Path(directory) / "top.gtl"
             path.write_text(region([(0, 0), (1, 0), (1, .475), (2, .475), (2, 0), (3, 0),
                                     (3, 1), (2, 1), (2, .525), (1, .525), (1, 1), (0, 1)], "Copper,L1,Top"))
-            result = analyze_gerbers(directory)
+            result = analyze_gerbers(directory, copper_um=35)
             self.assertTrue(any(c["field"] == "gerber_copper_neck" for c in result["checks"]))
             self.assertFalse(result["geometry_complete"])
 
@@ -127,11 +127,11 @@ class LayoutIntegrationTests(unittest.TestCase):
             clear = region([(1, 1), (2, 1), (2, 1.05), (1, 1.05)], "Copper,L1,Top")
             clear = clear[clear.index("G36*"):]
             (Path(directory) / "top.gtl").write_text(text + "%LPC*%\n" + clear)
-            result = analyze_gerbers(directory)
+            result = analyze_gerbers(directory, copper_um=35)
             self.assertTrue(any(c["field"] == "gerber_copper_slot" for c in result["checks"]))
             mask = [(0, 0), (2, 0), (2, 2), (1.025, 2), (1.025, .5), (.975, .5), (.975, 2), (0, 2)]
             (Path(directory) / "mask.gts").write_text(region(mask, "Soldermask,Top"))
-            result = analyze_gerbers(directory)
+            result = analyze_gerbers(directory, copper_um=35)
             self.assertTrue(any(c["field"] == "gerber_mask_web" for c in result["checks"]))
 
     def test_drill_annular_overlap_and_metadata_gate(self):
@@ -144,7 +144,7 @@ class LayoutIntegrationTests(unittest.TestCase):
             unknown = analyze_gerbers(folder, layer_count=2)
             self.assertFalse(any(c["field"] == "gerber_annular_ring" for c in unknown["checks"]))
             self.assertTrue(any("孔环未检查" in e for e in unknown["errors"]))
-            result = analyze_gerbers(folder, layer_count=2,
+            result = analyze_gerbers(folder, layer_count=2, copper_um=35,
                                     geometry_options=dict(drills={"holes.drl": drill_metadata()}))
             rings = [c for c in result["checks"] if c["field"] == "gerber_annular_ring"]
             self.assertEqual({c["layer"] for c in rings}, {"copper_top", "copper_bottom"})

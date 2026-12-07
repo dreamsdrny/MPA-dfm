@@ -233,7 +233,7 @@ Qt Widgets / CLI
 | `config/internal/pcb/pcb_design_rules.yaml` | 内部 PCB 设计规则基线 | 设计建议，不等于板厂实测能力 |
 | `config/internal/smt/smt_design_rules.yaml` | 内部 SMT 设计规则 | SMT 当前不开放执行 |
 | `config/suppliers/pcb/*.yaml` | 红版 / 四会 PCB 能力库 | 阈值必须与所选板厂、板型、等级、铜厚匹配 |
-| `config/suppliers/smt/*.yaml` | 立景 / 同兴达 SMT 能力库 | 本轮仅保留配置与后端，不作为已验证交付 |
+| `config/suppliers/smt/*.yaml` | 立景 / 同兴达 / 共进 SMT 能力库 | 共进含专用分档判定（`src/domain/smt_gongjing/`）；其余仅配置与后端，不作为已验证交付 |
 | `config/license_policy.json` | 发行者公钥、授权模式 | 私钥不进入仓库或交付包 |
 | `templates/*.json` | 叠构、几何、孔工艺、装配规则模板 | 未知值保持 `null` / `false`，不要填示例值 |
 

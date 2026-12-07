@@ -12,6 +12,7 @@
 示例值宁可不算, 也不能拿假数据算出一个 PASS。
 """
 from typing import Dict, List, Optional, Tuple
+from math import isfinite
 
 # pcb_reader._extract_components() 只保留前 100 个器件; 达到该值即视为解析被截断
 BRD_COMPONENT_CAP = 100
@@ -187,8 +188,8 @@ def brd_design_values(info: dict) -> Tuple[Dict[str, float], Dict[str, dict]]:
     def take(field: str, value, source: str = "", confidence: str = "high"):
         if value is None:
             return
-        if isinstance(value, (int, float)) and value <= 0:
-            return
+        if isinstance(value,bool) or isinstance(value,(int,float)) and (not isfinite(value) or value<0):
+            raise ValueError(field+"：BRD数值必须为非负有限数，不能是布尔值")
         values[field] = value
         src = source or ((info.get("sources") or {}).get(field) or {}).get("source") or "BRD"
         conf = confidence or ((info.get("sources") or {}).get(field) or {}).get("confidence", "high")
@@ -207,7 +208,7 @@ def brd_design_values(info: dict) -> Tuple[Dict[str, float], Dict[str, dict]]:
         take("board_size_y", round(float(size[1]), 2), geo_src, "high")
     # 器件数: 旧格式只解析前 100 个, 达到上限视为截断, 不给数
     comps = info.get("components") or {}
-    if comps.get("ok") and comps.get("count"):
+    if comps.get("ok") and comps.get("count") is not None:
         take("comp_count", comps["count"], comps.get("source") or "objects/Part.xml 位号清单")
     take("min_line_width", info.get("min_line_width_mm"), src_of("min_line_width_mm"))
     take("min_spacing", info.get("min_spacing_mm"), src_of("min_spacing_mm"))
@@ -237,20 +238,20 @@ def brd_design_values(info: dict) -> Tuple[Dict[str, float], Dict[str, dict]]:
     spacing = info.get("spacing_csets") or {}
     inner_widths = [entry["min_line_width_mm"] for name, entry in physical.items()
                     if "INNER" in str(name).upper()
-                    and isinstance(entry, dict) and entry.get("min_line_width_mm")]
+                    and isinstance(entry, dict) and entry.get("min_line_width_mm") is not None]
     if inner_widths:
         take("inner_line_width", round(min(inner_widths), 4),
              "PhysicalCSet.xml / INNER 集 MIN_LINE_WIDTH")
-    elif info.get("min_line_width_mm"):
+    elif info.get("min_line_width_mm") is not None:
         take("inner_line_width", info["min_line_width_mm"],
              "PhysicalCSet.xml / MIN_LINE_WIDTH (板级约束, 未分内外层)", "medium")
     inner_spacings = [entry["LINE_TO_LINE_SPACING"] for name, entry in spacing.items()
                       if "INNER" in str(name).upper()
-                      and isinstance(entry, dict) and entry.get("LINE_TO_LINE_SPACING")]
+                       and isinstance(entry, dict) and entry.get("LINE_TO_LINE_SPACING") is not None]
     if inner_spacings:
         take("inner_spacing", round(min(inner_spacings), 4),
              "SpacingCSet.xml / INNER 集 LINE_TO_LINE_SPACING")
-    elif info.get("min_spacing_mm"):
+    elif info.get("min_spacing_mm") is not None:
         take("inner_spacing", info["min_spacing_mm"],
              "SpacingCSet.xml / LINE_TO_LINE_SPACING (板级约束, 未分内外层)", "medium")
 

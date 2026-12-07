@@ -48,8 +48,8 @@ def evaluate_verified_stackups(evidence, joint, settings, progress=None):
         # Board size, hole policies, pads and all native XY ownership stay out.
         # Registered copper layer sequence is the only transferable relation.
         imported = dict(kind=source["kind"], source=source["path"], sources=source["fingerprints"], data=deepcopy(source["data"]))
-        options = {k: deepcopy(v) for k, v in settings.get("options", {}).items() if k in
-                   ("scan_limits", "object_rules", "copper_balance", "configuration_sources")}
+        from src.application.pcb_multi_source import PORTABLE_OPTIONS
+        options = {k: deepcopy(v) for k, v in settings.get("options", {}).items() if k in PORTABLE_OPTIONS}
         options.setdefault("scan_limits", dict(max_candidates=10000, max_findings=2000))
         request = DeepRequest(source["path"], source["kind"], step=source["data"].get("selected_step"),
                               factory=settings["factory"], board_type=settings["board_type"], level=settings["level"], design=design, options=options)

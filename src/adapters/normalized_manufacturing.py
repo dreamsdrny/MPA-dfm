@@ -62,16 +62,18 @@ def scan_normalized_layout(layout, design, capability, options=None):
         if role.startswith("mask"):
             idx=1 if role.endswith("top") else count
             th=next((r["copper_um"] for r in layers if r["index"]==idx),None)
-            bridge=get_sm_bridge_capability(capability,th)
+            bridge=get_sm_bridge_capability(capability,th,options.get("solder_mask_color",design.get("solder_mask_color")))
             pieces=polygons(film["geometry"])
             mask_checks.append(dict(layer=role,capability=bridge,copper_um=th,copper_layer=f"L{idx}",checked=bridge is not None and bool(pieces)))
             if bridge is not None:
                 for i,j in nearby_pairs(pieces,bridge+.004,limits):
                     gap=pieces[i].distance(pieces[j])
                     if gap<bridge+.004:
+                        from src.domain.pcb_rules import sm_bridge_failure_status
+                        failure_status=sm_bridge_failure_status(capability,th,options.get("solder_mask_color",design.get("solder_mask_color")),gap,.004)
                         point=pieces[i].representative_point()
                         extra.append(dict(item="独立开窗阻焊桥",field="gerber_mask_bridge",layer=role,source=film["path"],
-                            measured=gap,capability=bridge,status="fail" if gap<bridge-.004 else "warn_limit",unit="mm",
+                            measured=gap,capability=bridge,status=failure_status if gap<bridge-.004 else "warn_limit",unit="mm",
                             x_mm=point.x,y_mm=point.y,brd_alignment=False,note="当前来源独立开窗桥宽"))
     hole_overrides=options.get("hole_attributes",{})
     if not isinstance(hole_overrides,dict):
@@ -159,17 +161,19 @@ def scan_normalized_layout(layout, design, capability, options=None):
     for film in films:
         if not film["role"].startswith("silkscreen"):
             continue
-        required_width=_to_mm(capability.get("silkscreen",{}).get("min_line_width"))
+        from src.domain.pcb_rules import silkscreen_capability,silk_failure_status
+        required_width=_to_mm(silkscreen_capability(capability,options.get("silkscreen_method",design.get("silkscreen_method"))).get("min_line_width"))
         original=next(f for f in layout["films"] if f["source"]==film["path"] and f.get("role")=="silkscreen" and f.get("side","").lower()==film["role"].split("_")[-1])
         if required_width is not None:
-            for record in original.get("records",[]):
+            for record, surviving in surviving_features(original):
                 for stroke in record.get("strokes",[]) or ([record] if record.get("width_mm") else []):
                     width=stroke["width_mm"]
-                    shape=from_wkb(stroke["geometry_wkb"]).intersection(film["geometry"])
+                    shape=from_wkb(stroke["geometry_wkb"]).intersection(surviving)
                     if width<required_width-.004 and not shape.is_empty:
                         p=shape.representative_point()
                         extra.append(dict(item="丝印描画线宽",field="gerber_silk_width",measured=width,capability=required_width,
-                            status="fail",x_mm=p.x,y_mm=p.y,layer=film["role"],source=film["path"],note="同源明确描画线宽；非完整字符笔画",unit="mm",brd_alignment=False))
+                            status=silk_failure_status(capability,"min_line_width",options.get("silkscreen_method",design.get("silkscreen_method")),width,.004),
+                            x_mm=p.x,y_mm=p.y,layer=film["role"],source=film["path"],note="同源明确描画线宽；工艺未知需区分丝印/喷印；非完整字符笔画",unit="mm",brd_alignment=False))
         for rule,target,label in (("min_to_solder_mask","mask_"+film["role"].split("_")[-1],"丝印到阻焊"),
                                   ("min_to_outline","outline","丝印到板边")):
             required=_to_mm(capability.get("silkscreen",{}).get(rule))

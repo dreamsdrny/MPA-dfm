@@ -4,13 +4,16 @@ import multiprocessing
 import sys
 import time
 
-from src.infrastructure.cancellation import checkpoint, current_token
+from src.infrastructure.cancellation import checkpoint, current_token, CancellationToken, task_scope
 from src.infrastructure.windows_job import OwnedJob
 
 
-def _worker(send, module, name, args, kwargs):
+def _worker(send, module, name, args, kwargs, isolate_nested=False):
     try:
-        value = getattr(importlib.import_module(module), name)(*args, **kwargs)
+        token=CancellationToken()
+        token.isolate_parsers=isolate_nested
+        with task_scope(token):
+            value = getattr(importlib.import_module(module), name)(*args, **kwargs)
         send.send((True, value))
     except BaseException as exc:
         send.send((False, str(exc) or type(exc).__name__+"：解析资源不足或异常，检查未完成"))
@@ -29,7 +32,9 @@ def isolated_call(module, name, args=(), kwargs=None, timeout=90, force=False):
         return value
     ctx = multiprocessing.get_context("spawn")
     receive, send = ctx.Pipe(duplex=False)
-    child = ctx.Process(target=_worker, args=(send, module, name, args, kwargs or {}), daemon=True)
+    # Nested parser/GEOS stages need their own killable deadline. A daemon cannot
+    # own children; the Windows job kills this entire owned tree on outer expiry.
+    child = ctx.Process(target=_worker, args=(send, module, name, args, kwargs or {}, True), daemon=False)
     child.start()
     send.close()
     job = None
@@ -47,6 +52,8 @@ def isolated_call(module, name, args=(), kwargs=None, timeout=90, force=False):
         except (EOFError,OSError) as exc:
             raise ValueError("解析子进程在返回结果前退出，可能触及内存限制；检查未完成") from exc
         checkpoint()
+        if time.monotonic() > deadline:
+            raise ValueError(f"解析超过 {timeout}s 预算，子进程已终止；检查未完成")
         if not ok:
             raise ValueError(value)
         return value

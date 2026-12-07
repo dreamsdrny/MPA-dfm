@@ -317,7 +317,8 @@ def test_verified_stackup_complement_runs_real_supplier_engine(tmp_path):
     outcomes = evaluate_verified_stackups([donor,source],joint,settings)
     assert len(outcomes) == 1 and outcomes[0]["status"] == "checked"
     assert outcomes[0]["result"]["factory"] == "sihui"
-    assert outcomes[0]["result"]["analyzed_design"]["stackup"] == donor["data"]["stackup"]
+    from src.domain.stackup import copper_layers
+    assert outcomes[0]["result"]["analyzed_design"]["stackup"] == copper_layers(donor["data"],35)
     assert "_native_payload" not in outcomes[0]["result"]["analyzed_design"]
     joint["registrations"][1]["product_status"] = "review"
     assert evaluate_verified_stackups([donor,source],joint,settings) == []

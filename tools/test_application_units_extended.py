@@ -178,7 +178,8 @@ def test_native_board_model_maps_bounds_traces_and_outline():
     model = native_board_model(result)
     roles = [layer["role"] for layer in model["layers"]]
     assert roles == ["component", "copper", "outline"]
-    assert model["coordinate_frame_id"] == "native-brd"
+    from src.application.source_identity import geometry_identity
+    assert model["coordinate_frame_id"] == geometry_identity(result["input_brd"],"brd")
     assert model["input_fingerprints"] == [{"path": "a.brd"}]
     assert any("不等于完整最终铜" in note for note in model["notes"])
 

@@ -118,7 +118,7 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
             nc_inputs = prepare_native_nc(manifest, aligned)
             options.update(nc_inputs)
             options["data_source"] = manifest["manifest_path"]
-            candidate = analyze_gerbers(folder, factory, board_type, capability_level, copper_um=design.get("copper_um", 35),
+            candidate = analyze_gerbers(folder, factory, board_type, capability_level, copper_um=design.get("copper_um"),
                                        stackup=design.get("stackup"), layer_count=design.get("layer_count"), geometry_options=options)
             result = attach_gerber_result(result, candidate, design_unit)
             geometry = candidate
@@ -167,14 +167,15 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
                 drill_options[key] = dict(drill_options[key], alignment_confirmed=False)
         extra = scan_layout_checks(manifest["directory"], [], set(), [], [], GeometryCollection(),
                                    load_capability(board_type, capability_level, factory),
-                                    copper_layers(design, design.get("copper_um", 35)), drill_options,
+                                     copper_layers(design, design.get("copper_um")), drill_options,
                                    ScanLimits(**options.get("scan_limits", {})))
         geometry = dict(checks=extra["checks"], errors=extra["errors"], source_label="NC Drill",
+                          capability_input_rows=extra.get("capability_input_rows", []),
                          inspection_evidence=extra.get("inspection_evidence", []),
                          manufacturing_measurements=extra.get("manufacturing_measurements", []),
                          hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                         parsed_layers=extra["drill_layers"], folder=nc_inputs["drill_directory"],
-                        copper_um=design.get("copper_um", 35), mask_bridge_checks=[], copper_layer_checks=[],
+                        copper_um=design.get("copper_um"), mask_bridge_checks=[], copper_layer_checks=[],
                         geometry_coverage=extra["coverage"], geometry_complete=False,
                         geometry_requirements=[dict(r) for r in extra["coverage"]], scan_stats=extra["scan_stats"])
         previous_preview = result.get("gerber_preview")

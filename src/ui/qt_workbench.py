@@ -18,7 +18,7 @@ from src.application.version import BUILD_ID
 
 
 STYLE="""
-QMainWindow,QWidget { background:#f5f7fb;color:#172b4d;font-family:'Microsoft YaHei UI';font-size:12px; }
+QMainWindow,QWidget { background:#f5f7fb;color:#172b4d;font-size:12px; }
 QTableView,QListWidget,QPlainTextEdit,QLineEdit,QComboBox { background:white;alternate-background-color:#f3f6fb;selection-background-color:#dbeafe;selection-color:#172b4d;border:1px solid #d8e0ed; }
 QPushButton { background:white;border:1px solid #d8e0ed;border-radius:4px;padding:8px 15px; }
 QPushButton:hover { background:#eaf1ff; } QPushButton:disabled { color:#94a3b8;background:#eef2f7; }
@@ -233,6 +233,8 @@ class NetworkDialog(QDialog):
 
 class QtWorkbench(QMainWindow):
     def __init__(self,context=None,parent=None):
+        from src.ui.qt_fonts import ensure_ui_font
+        ensure_ui_font()
         super().__init__(parent)
         self.context=context
         self.imported=None
@@ -366,7 +368,7 @@ class QtWorkbench(QMainWindow):
         self.board_type=QComboBox();self.board_type.addItem("Rigid 硬板","rigid");self.board_type.addItem("Flex / Rigid-Flex","flex")
         self.level=QComboBox()
         self.output=QLineEdit(str(Path.home()/"Documents/MPA-PCB-SMT"))
-        self.smt_supplier=QComboBox();self.smt_supplier.addItem("立景 / Lijing","lijing");self.smt_supplier.addItem("同兴达 / TXD","txd")
+        self.smt_supplier=QComboBox();self.smt_supplier.addItem("立景 / Lijing","lijing");self.smt_supplier.addItem("同兴达 / TXD","txd");self.smt_supplier.addItem("共进 / Gongjing","gongjing")
         self.smt_profile=QComboBox()
         for row,(left,first,right,second) in enumerate((("PCB 板厂",self.factory,"板类型",self.board_type),
                 ("能力等级",self.level,"SMT 供应商",self.smt_supplier))):
@@ -585,6 +587,10 @@ class QtWorkbench(QMainWindow):
             self.source_label.setText(f"{self.imported['kind'].upper()}：{self.imported['source']}\n当前输入尚无有效分析结果；请执行分析。")
         if hasattr(self,"parameter_model"):
             self._parameters(None)
+        if hasattr(self,"stack_model"):
+            self.stack_model.replace(deepcopy((self.stackup or {}).get("rows",[])))
+        if hasattr(self,"material_model"):
+            self.material_model.replace(deepcopy((self.stackup or {}).get("material_stackup",[])))
         for name in ("check_model","issue_model","width_model","gap_model","smt_model","bom_check_model","net_check_model","export_model","material_check_model","source_check_model","joint_model","mapping_model","capability_evidence_model"):
             if hasattr(self,name):
                 getattr(self,name).replace([])
@@ -592,6 +598,11 @@ class QtWorkbench(QMainWindow):
             self.board.set_model(dict(layers=[],issues=[],bounds=None))
         if hasattr(self,"stack_view"):
             self.stack_view.set_model(dict(bands=[],notes=["未取得当前分析叠构"]))
+            if self.stackup and self.stackup.get("rows"):
+                from src.application.qt_workbench import stackup_model
+                self.stack_view.set_model(stackup_model(dict(stackup=self.stackup["rows"],
+                    material_stackup=self.stackup.get("material_stackup",[]),board_type=self.board_type.currentData(),
+                    board_thickness_mm=self.stackup.get("board_thickness_mm"))))
         for window in list(self.network_windows):
             window.close()
         if hasattr(self,"summary"):

@@ -21,7 +21,7 @@ def analyze_design(design, board_type="rigid", capability_level="standard", fact
 
 
 def validate_constraints(constraints, capability_level="standard", board_type="rigid",
-                         copper_um=35.0, factory=DEFAULT_FACTORY):
+                         copper_um=None, factory=DEFAULT_FACTORY):
     factory = normalize_factory(factory)
     digest = capability_fingerprint(factory)
     capability = load_capability(board_type, capability_level, factory=factory)

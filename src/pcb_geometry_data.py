@@ -60,7 +60,7 @@ def geometry_template(brd_path, drill_directory=""):
                                       complete=False, pads=[]),
                     via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
                                       complete=False, vias=[]),
-                    layer_roles={}, outline_role=None, native_odb_step=None, native_odb_alignment_confirmed=False, manufacturing_measurements=[],
+                     layer_roles={}, outline_role=None, native_odb_step=None, native_odb_alignment_confirmed=False, manufacturing_measurements=[], capability_inputs=[],
                     test_pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, pads=[]),
                     trace_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, traces=[]),
                     design_rules={},
@@ -71,7 +71,9 @@ def geometry_template(brd_path, drill_directory=""):
                                          critical_pads=[], regions=[]),
                     laser_mark_regions=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False, regions=[]),
                     panel_declaration=None),
-                _measurement_instructions=[
+                 _measurement_instructions=[
+                     "capability_inputs支持能力库所有路径：capability_path/values/context/confirmed:true/source/scope；values每个字段均需{value,unit}。",
+                     "参考项需supplier_confirmed:true及approval_source才可按板厂数值硬判；证据类需assessment:{conforms,acceptance_criteria,report_id}，始终保留人工复核。",
                     "manufacturing_measurements每条需capability_path/value/unit/source/scope/confirmed:true，来源应为真实文件/量测报告；不是软件默认值。",
                     "例如panel/max_set二维mm值、plug_hole/resin_plug_depth百分比、routing/min_routing_width毫米；不得把该示例当客户测量。",
                     "Coverlay仅接受X2 Coverlay面别，或layer_roles按相对文件名明确映射coverlay_top/coverlay_bottom，不能将普通阻焊改名冒充。",

@@ -90,7 +90,8 @@ def review_entries(pcb=None,smt=None):
             key=finding.get("field") or finding.get("rule") or finding.get("id")
             if key:represented.add(key)
         entries=[e for e in entries if not (e.get("scope")=="SMT" and not e.get("members") and e.get("field") and e.get("field") in represented)]
-    return entries
+    from src.adapters.report_families import consolidate_report_families
+    return consolidate_report_families(entries)
 
 
 def _members(entry):

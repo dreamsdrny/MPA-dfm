@@ -86,7 +86,7 @@ def select_capability(db, board_type: str = "rigid", level: str = "standard",
 
 
 def _num(value) -> Optional[float]:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         number = float(value)
@@ -117,7 +117,7 @@ def _to_mm(spec) -> Optional[float]:
     raise ValueError(f"长度规则单位缺失或不支持: {spec!r}；请核实 YAML")
 
 
-def get_line_spacing_capability(capability: dict, copper_um: float = 35.0) -> Tuple[Optional[float], Optional[float]]:
+def get_line_spacing_capability(capability: dict, copper_um: float = None) -> Tuple[Optional[float], Optional[float]]:
     """按成品铜厚(um)查询最小线宽/线距能力, 返回 (line_um, space_um)"""
     if copper_um is None:
         return None, None
@@ -143,7 +143,7 @@ def get_line_spacing_capability(capability: dict, copper_um: float = 35.0) -> Tu
     return None, None  # 档位间有空缺时不能借用其他档位。
 
 
-def normalize_copper_um(value=35.0) -> float:
+def normalize_copper_um(value=None) -> float:
     """用户输入的外层成品铜厚，单位 um；非法值不能静默回退到薄铜档。"""
     copper_um = _num(value)
     if copper_um is None or copper_um <= 0:
@@ -167,7 +167,7 @@ def select_sm_copper_row(rows: List[dict], copper_um: float) -> Optional[dict]:
     return None
 
 
-def get_sm_bridge_capability(capability: dict, copper_um: float = 35.0) -> Optional[float]:
+def get_sm_bridge_capability(capability: dict, copper_um: float = None, color=None) -> Optional[float]:
     """按外层成品铜厚(um)查询最小阻焊桥能力，返回 mm。
     单值能力与铜厚无关；分档能力向上选档，缺数据/超范围返回 None，需板厂评估。
     """
@@ -182,7 +182,63 @@ def get_sm_bridge_capability(capability: dict, copper_um: float = 35.0) -> Optio
     chosen = select_sm_copper_row(rows, copper_um)
     if chosen is None:
         return None
+    if chosen.get("by_color") and color is not None:
+        return _to_mm(dict(value=chosen["by_color"].get(color),unit=chosen.get("unit")))
     return _to_mm(chosen)
+
+
+def get_annular_ring_capability(capability, process, copper_um=None):
+    """Use the finished copper at this pad's layer; never extrapolate >55um."""
+    key = "annular_ring_mech" if process == "mechanical" else "annular_ring_laser"
+    node = capability.get("drill", {}).get(key, {})
+    if not node.get("by_copper"):
+        return _to_mm(node)
+    if copper_um is None:
+        return None
+    copper_um = normalize_copper_um(copper_um)
+    for row in sorted(node["by_copper"], key=lambda r: r["copper_max_um"]):
+        if copper_um <= row["copper_max_um"]:
+            return _to_mm(row)
+    return None
+
+
+def sm_bridge_failure_status(capability, copper_um, color, actual, tolerance=0):
+    """Unknown color: fail only below every known color's minimum.
+
+    A gap that fails black oil but satisfies green oil is a review, not a proved
+    defect. Explicit unsupported colors have no matching capability at all.
+    """
+    row = select_sm_copper_row(capability.get("solder_mask", {}).get("min_bridge_by_copper", []), copper_um)
+    if color is None and row and row.get("by_color"):
+        floor = _to_mm(dict(value=min(row["by_color"].values()),unit=row.get("unit")))
+        if actual >= floor-tolerance:
+            return "warn_limit"
+    return "fail"
+
+
+def silkscreen_capability(capability,method=None):
+    """Resolve screen versus inkjet without changing the supplier data tree."""
+    result=dict(capability.get("silkscreen",{}))
+    if method is None or not capability.get("inspection_rules"):
+        return result
+    if method not in ("screen","inkjet"):
+        raise ValueError("silkscreen_method必须为screen/inkjet")
+    for key in ("min_line_width","min_clearance"):
+        specs=capability["inspection_rules"].get("silkscreen/"+key,{}).get("criteria",[])
+        spec=next((s for s in specs if s.get("when",{}).get("method")==method),None)
+        if spec:result[key]=dict(value=spec["limit"],unit=spec["unit"])
+    specs=capability["inspection_rules"].get("silkscreen/min_char_size",{}).get("criteria",[])
+    spec=next((s for s in specs if s.get("when",{}).get("method")==method),None)
+    if spec:result["min_char_size"]=dict(height_mil=spec["limit"])
+    return result
+
+
+def silk_failure_status(capability,key,method,actual,tolerance=0):
+    if method is None:
+        specs=capability.get("inspection_rules",{}).get("silkscreen/"+key,{}).get("criteria",[])
+        limits=[_to_mm(dict(value=s["limit"],unit=s["unit"])) for s in specs]
+        if limits and actual>=min(limits)-tolerance:return "warn_limit"
+    return "fail"
 
 
 # ============================================================
@@ -261,7 +317,7 @@ def analyze_design(design: dict, board_type: str = "rigid",
       board_size: [x, y]            板尺寸 (mm)
       min_line_width                最小线宽 (mm)
       min_spacing                   最小线距 (mm)
-      copper_um                     用户输入的外层成品铜厚 (um), 默认 35
+      copper_um                     用户输入的外层成品铜厚 (um), 未提供为未知
       min_mech_drill / max_mech_drill  机械钻孔 (mm)
       min_laser_via                 激光孔 (mm)
       min_annular_ring              单边孔环 (mm)
@@ -279,6 +335,8 @@ def analyze_design(design: dict, board_type: str = "rigid",
       coverlay_window / coverlay_spacing / coverlay_to_pad / coverlay_to_trace (mm, flex)
       test_pad_2wire / test_pad_4wire  电测PAD (mm)
     """
+    from src.domain.design_numbers import validate_design_numbers
+    design = validate_design_numbers(design, capability)
     # 防止旧版提取结果/已打开表单把名称推算值重新送进能力判定。
     # 必须在 coverage_rows 和补充报告规则之前移除，不能仅隐藏错误行。
     from src.domain.hole_types import unverified_hole_inputs
@@ -296,8 +354,7 @@ def analyze_design(design: dict, board_type: str = "rigid",
     # 铜厚只使用用户输入的 um，旧 oz 字段不能覆盖它。
     if "copper_oz" in design and "copper_um" not in design:
         raise ValueError("铜厚输入已改为 copper_um（单位 um），请将旧 copper_oz 输入换算后修改")
-    copper_um = (normalize_copper_um(design.get("copper_um", 35.0))
-                 if design.get("copper_um", 35.0) is not None else None)
+    copper_um = normalize_copper_um(design["copper_um"]) if design.get("copper_um") is not None else None
     copper_text = f"{copper_um:g}um" if copper_um is not None else "未获取"
     from src.domain.stackup import copper_layers
     stackup = copper_layers(design, copper_um)
@@ -359,7 +416,7 @@ def analyze_design(design: dict, board_type: str = "rigid",
     trace = capability.get("trace", {})
     drill = capability.get("drill", {})
     sm = capability.get("solder_mask", {})
-    silk = capability.get("silkscreen", {})
+    silk = silkscreen_capability(capability,design.get("silkscreen_method"))
     panel = capability.get("panel", {})
     plug = capability.get("plug_hole", {})
     plating = capability.get("plating", {})
@@ -388,7 +445,7 @@ def analyze_design(design: dict, board_type: str = "rigid",
     board_thickness = _num(design.get("board_thickness"))
     bt_range = capability.get("lamination", {}).get("board_thickness", {})
     bt_min, bt_max = _num(bt_range.get("min_mm")), _num(bt_range.get("max_mm"))
-    if board_thickness and bt_min is not None and bt_max is not None:
+    if board_thickness is not None and bt_min is not None and bt_max is not None:
         ok = bt_min <= board_thickness <= bt_max
         items.append({
             "category": "压合", "item": "板厚范围",
@@ -398,7 +455,7 @@ def analyze_design(design: dict, board_type: str = "rigid",
             "note": bt_range.get("note", ""),
             "field": "board_thickness",
         })
-    elif board_thickness:
+    elif board_thickness is not None:
         src = ((design.get("_sources") or {}).get("board_thickness")
                or (design.get("_sources") or {}).get("board_thickness_mm") or {})
         items.append({
@@ -508,13 +565,13 @@ def analyze_design(design: dict, board_type: str = "rigid",
                   min_laser, "mm", higher_is_better=True,
                   field="min_laser_via")
 
-    ann_mech_mm = _to_mm(drill.get("annular_ring_mech"))
+    ann_mech_mm = get_annular_ring_capability(capability, "mechanical", None if stackup else copper_um)
     add_check("钻孔", "单边孔环(机械孔)", _num(design.get("min_annular_ring")),
               ann_mech_mm, "mm", higher_is_better=True,
               note=drill.get("annular_ring_mech", {}).get("note", ""),
               field="min_annular_ring")
 
-    ann_laser_mm = _to_mm(drill.get("annular_ring_laser"))
+    ann_laser_mm = get_annular_ring_capability(capability, "laser", None if stackup else copper_um)
     add_check("钻孔", "单边孔环(激光/盲埋孔)", _num(design.get("min_annular_ring_laser")),
               ann_laser_mm, "mm", higher_is_better=True,
               note=drill.get("annular_ring_laser", {}).get("note", ""),
@@ -551,9 +608,10 @@ def analyze_design(design: dict, board_type: str = "rigid",
         })
 
     # ---- 纵横比 ----
-    ar_drill = _num(design.get("min_drill_for_ar")) or _num(design.get("min_mech_drill"))
+    ar_drill = _num(design.get("min_drill_for_ar"))
+    if ar_drill is None:ar_drill = _num(design.get("min_mech_drill"))
     pth_ar = _num(plating.get("pth_aspect_ratio", {}).get("value"))
-    if board_thickness and ar_drill and pth_ar:
+    if board_thickness is not None and ar_drill is not None and ar_drill > 0 and pth_ar:
         if pth_ar < 2:
             items.append({
                 "category": "钻孔", "item": "PTH纵横比",
@@ -674,23 +732,36 @@ def analyze_design(design: dict, board_type: str = "rigid",
     # ---- 阻焊 ----
     outer_layers = [row for row in stackup if row["outer"]]
     outer_thicknesses = [row["copper_um"] for row in outer_layers] or [copper_um]
-    bridge_limits = [get_sm_bridge_capability(capability, value) for value in outer_thicknesses]
+    bridge_limits = [get_sm_bridge_capability(capability, value, design.get("solder_mask_color")) for value in outer_thicknesses]
     bridge_cap = max(bridge_limits) if all(value is not None for value in bridge_limits) else None
     add_check("阻焊", "最小阻焊桥", _num(design.get("solder_mask_bridge")),
               bridge_cap, "mm", higher_is_better=True,
                note=f"外层铜厚 {copper_text}；按顶/底层设计值或人工确认值向上选档，叠构值不等于成品实测",
-              field="solder_mask_bridge")
+               field="solder_mask_bridge")
+    if items and items[-1].get("field")=="solder_mask_bridge" and items[-1]["status"]=="fail":
+        row=items[-1]
+        row["status"]=sm_bridge_failure_status(capability,copper_um,design.get("solder_mask_color"),row["design"])
+        if row["status"]=="warn_limit":
+            row["message"]="阻焊颜色未确认：该桥宽满足部分颜色但不满足较严颜色，需按实际油墨颜色复核"
     bridge_unchecked = _num(design.get("solder_mask_bridge")) is None or bridge_cap is None
+    if any(row.get("by_color") for row in sm.get("min_bridge_by_copper",[])) and design.get("solder_mask_color") is None:
+        items.append(dict(category="阻焊",item="阻焊颜色未确认",field="",design=None,capability=None,unit="",status="info",
+            message="阻焊桥按较严已知颜色初筛；实际颜色/蓝油对应能力未确认，不能放行"))
+        bridge_unchecked=True
     # 阻焊只允许外层；内层叠构行即使带阻焊参数也不参与判定。
     outer_mask_checks = []
     outer_pad_mask_unchecked = False
     for layer in outer_layers:
-        limit = get_sm_bridge_capability(capability, layer["copper_um"])
+        limit = get_sm_bridge_capability(capability, layer["copper_um"], design.get("solder_mask_color"))
         bridge_value = _num(layer.get("solder_mask_bridge"))
         start = len(items)
         add_check("外层阻焊", f"L{layer['index']} 最小阻焊桥", bridge_value, limit,
                   higher_is_better=True, field="layer_solder_mask_bridge",
-                   note=f"外层铜厚 {layer['copper_um'] if layer['copper_um'] is not None else '未获取'}um；仅顶层/底层检查；{layer['source']}")
+                    note=f"外层铜厚 {layer['copper_um'] if layer['copper_um'] is not None else '未获取'}um；仅顶层/底层检查；{layer['source']}")
+        for row in items[start:]:
+            if row["status"]=="fail":
+                row["status"]=sm_bridge_failure_status(capability,layer["copper_um"],design.get("solder_mask_color"),bridge_value)
+                if row["status"]=="warn_limit":row["message"]="阻焊颜色未确认：桥宽满足部分颜色，需按实际油墨颜色复核"
         for item in items[start:]:
             item.update(layer=layer["name"], copper_um=layer["copper_um"])
         outer_mask_checks.append(dict(layer=layer["name"], checked=bridge_value is not None and limit is not None))
@@ -716,6 +787,8 @@ def analyze_design(design: dict, board_type: str = "rigid",
             item.update(layer=layer["name"], copper_um=layer["copper_um"])
     if outer_mask_checks and all(row["checked"] for row in outer_mask_checks):
         bridge_unchecked = False
+    if any(row.get("by_color") for row in sm.get("min_bridge_by_copper",[])) and design.get("solder_mask_color") is None:
+        bridge_unchecked=True
     if bridge_unchecked and _num(design.get("solder_mask_bridge")) is None:
         items.append({
             "category": "阻焊", "item": "最小阻焊桥", "design": None,
@@ -736,7 +809,8 @@ def analyze_design(design: dict, board_type: str = "rigid",
 
     # ---- 塞孔 ----
     plug_hole_d = _num(design.get("plug_hole_diameter"))
-    plug_thk = _num(design.get("plug_board_thickness")) or board_thickness
+    plug_thk = _num(design.get("plug_board_thickness"))
+    if plug_thk is None:plug_thk = board_thickness
     resin_min = plug.get("resin_plug_min", {})
     if plug_hole_d is not None and resin_min:
         cap_hole = _num(resin_min.get("hole_mm"))
@@ -744,10 +818,13 @@ def analyze_design(design: dict, board_type: str = "rigid",
         msgs = []
         if cap_hole is not None:
             msgs.append("孔径" + ("满足" if plug_hole_d >= cap_hole else f"低于最小{cap_hole}mm"))
+        cap_hole_max = _num(resin_min.get("hole_max_mm"))
+        if cap_hole_max is not None and plug_hole_d > cap_hole_max:
+            msgs.append(f"孔径超过最大{cap_hole_max}mm")
         if cap_thk is not None and plug_thk is not None:
             msgs.append("板厚" + ("满足" if plug_thk >= cap_thk else f"低于最小{cap_thk}mm"))
         complete = cap_hole is not None and cap_thk is not None and plug_thk is not None
-        status = "fail" if any("低于" in m for m in msgs) else "pass" if complete else "info"
+        status = "fail" if any("低于" in m or "超过" in m for m in msgs) else "pass" if complete else "info"
         if not complete:
             msgs.append("孔径/板厚或对应板厂限值缺失，需确认")
         if msgs:
@@ -823,11 +900,16 @@ def analyze_design(design: dict, board_type: str = "rigid",
     add_check("丝印", "最小文字间隙", _num(design.get("silkscreen_clearance")),
               _to_mm(silk.get("min_clearance")), "mm",
               higher_is_better=True, field="silkscreen_clearance")
+    for row in items:
+        if row.get("field") in ("silkscreen_width","silkscreen_clearance") and row["status"]=="fail":
+            key="min_line_width" if row["field"]=="silkscreen_width" else "min_clearance"
+            row["status"]=silk_failure_status(capability,key,design.get("silkscreen_method"),row["design"])
+            if row["status"]=="warn_limit":row["message"]="文字印刷工艺未明确：该尺寸满足喷印但不满足丝印，需按实际工艺核对"
     char_cap = silk.get("min_char_size", {})
     cw = _mil_to_mm(char_cap.get("width_mil"))
     ch = _mil_to_mm(char_cap.get("height_mil"))
     dw, dh = _num(design.get("silkscreen_char_width")), _num(design.get("silkscreen_char_height"))
-    if cw and ch and dw and dh:
+    if all(v is not None for v in (cw,ch,dw,dh)):
         ok = dw >= cw and dh >= ch
         items.append({
             "category": "丝印", "item": "最小字符尺寸",
@@ -905,6 +987,12 @@ def analyze_design(design: dict, board_type: str = "rigid",
         add_check("测试", "电测PAD(四线-宽)", _num(design.get("test_pad_4wire")),
                   _to_mm(dict(value=t4v[0], unit=t4.get("unit"))), "mm", higher_is_better=True,
                   field="test_pad_4wire")
+
+    # Typed survey checks cover numeric, conditional, enum and evidence-only
+    # rules. Missing certificates/measurements never become manufacturing PASS.
+    from src.domain.capability_inspection import evaluate_capabilities
+    if capability.get("inspection_rules"):
+        items.extend(evaluate_capabilities(capability, design, design.get("capability_inputs")))
 
     # ---- 能力库全覆盖: 把 YAML 里没被判到的选项摊出来 (已判的不重复) ----
     try:
@@ -1040,6 +1128,12 @@ def analyze_design(design: dict, board_type: str = "rigid",
         finalize_verdict(result)
 
 
+    if design.get("capability_inputs") and not capability.get("inspection_rules"):
+        from src.domain.capability_inspection import attach_capability_inputs
+        from src.domain.inspection_state import reconcile_inspections
+        attach_capability_inputs(result,capability,design["capability_inputs"])
+        reconcile_inspections(result)
+        finalize_verdict(result)
     return result
 
 
@@ -1047,10 +1141,12 @@ def analyze_design(design: dict, board_type: str = "rigid",
 # 约束规则校验 (兼容旧接口)
 # ============================================================
 def validate_constraints(constraints: dict, capability_level: str = "standard",
-                         board_type: str = "rigid", copper_um: float = 35.0,
+                         board_type: str = "rigid", copper_um: float = None,
                          factory: str = DEFAULT_FACTORY, *, capability: dict,
                          rule_metadata=None) -> dict:
-    copper_um = normalize_copper_um(copper_um)
+    from src.domain.constraint_numbers import validate_constraint_numbers
+    constraints = validate_constraint_numbers(constraints)
+    copper_um = normalize_copper_um(copper_um) if copper_um is not None else None
     factory = normalize_factory(factory)
     rule_metadata = rule_metadata or {}
     level = normalize_level(capability_level)
@@ -1068,7 +1164,7 @@ def validate_constraints(constraints: dict, capability_level: str = "standard",
     min_spacing = None if space_um is None else space_um / 1000.0
 
     min_mech_drill = _to_mm(drill_cap.get("min_mech_drill"))
-    ann_mech_mm = _to_mm(drill_cap.get("annular_ring_mech"))
+    ann_mech_mm = get_annular_ring_capability(capability, "mechanical", copper_um)
     pth_ar = _num(plating.get("pth_aspect_ratio", {}).get("value"))
     if pth_ar is not None and pth_ar < 2:
         pth_ar = None   # 能力数据存疑(如1:1), 不参与纵横比校验
@@ -1140,7 +1236,8 @@ def validate_constraints(constraints: dict, capability_level: str = "standard",
         if not isinstance(rule_val, dict):
             continue
         cap_val = edge_inner if "inner" in rule_name else edge_outer
-        if cap_val is not None and rule_val.get("min", 0) < cap_val:
+        value=rule_val.get("min")
+        if cap_val is not None and value is not None and value < cap_val:
             warnings.append(
                 f"[{rule_name}] 板边间距 {rule_val['min']}mm 低于建议值 {cap_val}mm"
             )
@@ -1153,7 +1250,8 @@ def validate_constraints(constraints: dict, capability_level: str = "standard",
             f"(外层成品铜厚{copper_um:g}um)，不能按当前制程能力生产"
         )
     elif bridge_cap is None:
-        warnings.append(f"[solder_mask_bridge] 外层成品铜厚 {copper_um:g}um 无阻焊桥能力数据，需板厂评估")
+        copper_text=f"{copper_um:g}um" if copper_um is not None else "未获取"
+        warnings.append(f"[solder_mask_bridge] 外层成品铜厚 {copper_text} 无阻焊桥能力数据，需板厂评估")
 
     # ---- 丝印线宽 ----
     silk_rule = checklist.get("silkscreen", {}).get("line_width", {}).get("min")
@@ -1174,11 +1272,11 @@ def validate_constraints(constraints: dict, capability_level: str = "standard",
     for elec in constraints.get("electrical_constraints", []):
         if not elec.get("is_diff_pair"):
             continue
-        if min_line is not None and elec.get("min_line_width", 0) < min_line:
+        if min_line is not None and elec.get("min_line_width") is not None and elec["min_line_width"] < min_line:
             errors.append(
                 f"[{elec['name']}] 差分线宽 {elec.get('min_line_width')}mm < 制程能力 {min_line}mm"
             )
-        if min_spacing is not None and elec.get("min_gap", 0) < min_spacing:
+        if min_spacing is not None and elec.get("min_gap") is not None and elec["min_gap"] < min_spacing:
             errors.append(
                 f"[{elec['name']}] 差分线距 {elec.get('min_gap')}mm < 制程能力 {min_spacing}mm"
             )

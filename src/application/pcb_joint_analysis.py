@@ -223,12 +223,23 @@ def _attach_layer_capability_evidence(result, settings):
     capability = load_capability(settings["board_type"], settings["level"], settings["factory"])
     specs = capability_specs(capability)
     table = capability.get("trace", {}).get("min_line_spacing_by_copper", [])
-    analyses = [result]+list(result.get("supplementary_analyses", []))
+    def owners(analysis):
+        # Aggregates contain copies of child measurements but only the primary's
+        # design. Visit the actual owners before considering aggregate copies.
+        for child in analysis.get("supplementary_analyses", []):
+            yield from owners(child)
+        if analysis.get("deep_manufacturing_result"):
+            yield from owners(analysis["deep_manufacturing_result"])
+        yield analysis
+    analyses = owners(result)
     seen = set()
     for analysis in analyses:
         design = analysis.get("analyzed_design", {})
-        stackup = design.get("stackup", [])
+        from src.domain.stackup import copper_layers
+        stackup = copper_layers(design,design.get("copper_um"))
         for measure in analysis.get("layer_measurements", []):
+            if measure.get("input_source_id") and analysis.get("input_source_id") and measure["input_source_id"]!=analysis["input_source_id"]:
+                continue  # this is a copied aggregate row, not this design owner
             key = (measure.get("source"), measure.get("layer"))
             if key in seen:
                 continue
@@ -248,7 +259,8 @@ def _attach_layer_capability_evidence(result, settings):
                 actual = value.get("measured", value.get("width_mm"))
                 required = spacing_um if field == "min_component_spacing" else width_um
                 required = required/1000 if required is not None else None
-                status = "missing" if actual is None or required is None else "review" if actual < required+.004 else "pass"
+                reference=analysis.get("stackup_reference_assessment",{}).get("reference_only") is True
+                status = "missing" if actual is None or required is None else "review" if reference or actual < required+.004 else "pass"
                 row = dict(label=str(measure.get("layer"))+" "+title, rule=field, source=measure.get("source"),
                     measured=actual, required=required, unit="mm", status=status, complete=False,
                     capability_paths=[band] if band in specs else [], copper_um=thickness,

@@ -214,10 +214,12 @@ def _items_to_issues(items: List[dict]) -> List[dict]:
             code=code, category=category, rule=it.get("item", ""),
             severity=sev, description=it.get("message", ""),
             measured=measured, required=required, unit=unit, note=note,
+            status=status,
         ))
-        issues[-1].update({key: it[key] for key in ("field", "rule_id", "limit_id", "coverage_state",
+        issues[-1].update({key: it[key] for key in ("field", "check_key", "rule_id", "limit_id", "coverage_state",
             "inspection_phase", "inspection_verdict", "decision_scope", "source", "source_detail", "rule_source",
-            "rule_sha256", "capability_path", "capability_paths", "comparison") if key in it})
+            "rule_sha256", "capability_path", "capability_paths", "comparison", "scope", "measurement_basis",
+            "source_id", "coordinate_frame_id") if key in it})
         issues[-1]["layer"] = it.get("layer", "")
         if it.get("field")=="pth_to_pth_spacing":
             issues[-1].update(measurement_basis="design_constraint",picture=False,
@@ -253,7 +255,8 @@ def _fabrication_extra_issues(design: dict, capability: dict,
     silk = capability.get("silkscreen", {})
     board_thickness = _num(design.get("board_thickness"))
 
-    ar_laser = _to_mm(drill.get("annular_ring_laser"))
+    from src.domain.pcb_rules import get_annular_ring_capability
+    ar_laser = get_annular_ring_capability(capability, "laser", copper_um)
     d_ar_laser = _num(design.get("min_annular_ring_laser"))
     if ar_laser is not None and d_ar_laser is not None:
         if d_ar_laser < ar_laser:
@@ -529,8 +532,7 @@ def build_issues(design: dict, capability: dict, items: List[dict]) -> List[dict
         code_counter[prefix] = code_counter.get(prefix, 0) + 1
 
     from src.domain.pcb_rules import normalize_copper_um
-    copper_um = (normalize_copper_um(design.get("copper_um", 35.0))
-                 if design.get("copper_um", 35.0) is not None else None)
+    copper_um = normalize_copper_um(design["copper_um"]) if design.get("copper_um") is not None else None
 
     extras = _fabrication_extra_issues(design, capability, copper_um, code_counter)
     for issue in extras:
@@ -634,6 +636,9 @@ def group_issues(issues: List[dict], locations: Optional[List[dict]] = None) -> 
         tokens = [match.group(0) for match in RULE_LAYER.finditer(str(issue.get("rule", "")))]
         if key in groups:
             merged = groups[key]
+            status_order={"fail":0,"warn_limit":1,"review":1,"打开":1,"info":2,"pass":3}
+            if status_order.get(issue.get("status"),2)<status_order.get(merged.get("status"),2):
+                merged["status"]=issue["status"]
             merged["codes"].append(issue.get("code", ""))
             merged["rules"].append(issue.get("rule", ""))
             merged["member_ids"].extend(member_ids)
@@ -681,7 +686,7 @@ def group_issues(issues: List[dict], locations: Optional[List[dict]] = None) -> 
         group["code"] = group["codes"][0] + (f" 等{len(group['codes'])}条" if len(group["codes"]) > 1 else "")
         # “打开”看不出是否真的判过；缺数据/未接入必须直接写在状态里。
         group["display_status"] = (group.get("coverage_state") + "·未判定"
-                                   if group.get("coverage_state") in ("缺数据", "未接入", "部分检查", "已取得数据")
+                                   if group.get("coverage_state") in ("缺数据", "未接入", "部分检查", "已取得数据", "参考值待确认", "证据待复核", "不适用待复核")
                                    else group.get("status", "打开"))
         group["note"] = ((group.get("note") or "") +
                          (f"；已合并 {len(group['codes'])} 条同类问题点，坐标明细见本页链接"

@@ -147,6 +147,13 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
     if native is not None:
         from src.application.hole_wall_spacing import attach_native_hole_spacing
         attach_native_hole_spacing(result, native, design, request.geometry_options)
+        from src.application.brd_stackup_reference import attach_basic_stackup
+        attach_basic_stackup(result, design)
+    if (geometry_options or {}).get("capability_inputs"):
+        from src.dfm_engine import load_capability
+        from src.domain.capability_inspection import attach_capability_inputs
+        attach_capability_inputs(result,load_capability(request.board_type,request.capability_level,request.factory),
+                                 geometry_options["capability_inputs"])
     from src.domain.inspection_state import reconcile_inspections
     reconcile_inspections(result)
     finalize_verdict(result, geometry={"geometry_complete": result.get("geometry_complete", False)})
@@ -305,7 +312,7 @@ def _analyze_external_folder(request, design, options, geometry_options, geometr
     result["gerber_export_warnings"] = bundle["warnings"]
     result["geometry_input_source"] = bundle["source"]
     geometry = analyze_gerbers(folder, request.factory, request.board_type, request.capability_level,
-                               copper_um=design.get("copper_um", 35), stackup=design.get("stackup"),
+                               copper_um=design.get("copper_um"), stackup=design.get("stackup"),
                                layer_count=design.get("layer_count"), geometry_options=geometry_options)
     if (source_fingerprint(folder) != exported_before
             or (drill_before and source_fingerprint(drill_path) != drill_before)):

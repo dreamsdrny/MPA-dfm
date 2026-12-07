@@ -186,6 +186,11 @@ def attach_materials(payload,imported,settings,bom_path="",progress=None,*,analy
             options["configuration_sources"]=list(options.get("configuration_sources",[]))+list(settings.get("stackup_sources",[]))
             options.setdefault("scan_limits",dict(max_candidates=10_000,max_findings=2_000))
             request=DeepRequest(supplement["source"],kind,step=supplement["data"].get("selected_step"),factory=settings["factory"],board_type=settings["board_type"],level=settings["level"],design=deepcopy(settings.get("design",{})),options=options)
+            if imported["kind"] == "brd":
+                from src.application.brd_stackup_reference import reference_from_result
+                reference = reference_from_result(result)
+                if reference and reference.get("status") != "conflict":
+                    request.design["_selected_brd_stackup_reference"] = reference
             try:extra=analyze_deep_source(supplement,request,progress)
             except ValueError as exc:
                 if not any(token in str(exc) for token in ("预算","MemoryError","资源不足")):raise

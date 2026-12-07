@@ -227,9 +227,8 @@ def test_silkscreen_width_and_edge_findings_and_budget(tmp_path, monkeypatch):
     layout = base_layout(tmp_path)
     layout["profile"] = {"status": "parsed", "geometry_wkb": wkb(box(0, 0, 5, 5))}
     stroke = {"width_mm": 0.01, "geometry_wkb": wkb(LineString([(0, 0), (1, 1)]).buffer(0.01))}
-    silk = film("silk", "silkscreen", side="TOP", records=[{"strokes": [stroke], "width_mm": 0.01}])
+    silk = film("silk", "silkscreen", side="TOP", records=[{"polarity":"P", "geometry_wkb":stroke["geometry_wkb"], "strokes": [stroke], "width_mm": 0.01}])
     layout["films"] = [film("copper", "copper", index=1), film("mask", "mask", side="TOP"), silk]
-    monkeypatch.setattr(normalized, "surviving_features", lambda source: [])
     result = normalized.scan_normalized_layout(layout, {"layer_count": 2, "copper_um": 35},
                                                capability(), {"scan_limits": {"max_findings": 10}})
     fields = {row["field"] for row in result["checks"]}

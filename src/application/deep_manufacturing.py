@@ -139,8 +139,8 @@ def analyze_deep_source(imported, request, progress=None):
     token=current_token()
     # Preprocessing (polarity survival, graph anchors, view generation) can be
     # expensive too. Layer timeouts alone do not bound these GEOS operations.
-    # A child has no task token, so nested readers run directly there rather
-    # than trying to spawn grandchildren from a daemon process.
+    # Each nested stage has its own cancellable process/deadline too; the outer
+    # Windows job owns descendants so cancellation cannot leak parser children.
     if token is not None and getattr(token,"isolate_parsers",False):
         if progress:progress("深度制造整体检查（180秒阶段预算；超时保留未完成，不作通过）")
         return isolated_call(__name__,"_analyze_deep_source",(imported,request),timeout=180)
@@ -167,6 +167,8 @@ def _analyze_deep_source(imported, request, progress=None):
     if request.step and layout.get("selected_step")!=request.step:
         raise ValueError("请求Step与已导入Step不一致，请重新导入")
     design=deepcopy(request.design)
+    from src.application.brd_stackup_reference import apply_reference
+    stackup_assessment = apply_reference(design, layout)
     design.setdefault("copper_um",None)
     design.setdefault("board_name",Path(request.source).stem)
     if layout.get("copper_layer_count"):
@@ -175,6 +177,9 @@ def _analyze_deep_source(imported, request, progress=None):
         design.setdefault("layer_count",layout["copper_layer_count"])
     if layout.get("stackup") and not design.get("stackup"):
         design["stackup"]=layout["stackup"]
+    if design.get("stackup"):
+        from src.domain.stackup import copper_layers
+        design["stackup"]=copper_layers(design,design.get("copper_um"))
     if request.kind=="odb" and layout.get("component_complete") is True:
         refs=[r.get("refdes") for r in layout.get("component_records",[])]
         if refs and all(refs) and len({str(ref).upper() for ref in refs})==len(refs):
@@ -199,6 +204,15 @@ def _analyze_deep_source(imported, request, progress=None):
         # keep the existing FID object results as separate evidence.
         if objects:result=attach_odb_result(result,objects,"mm")
     capability=load_capability(request.board_type,request.level,request.factory)
+    if stackup_assessment:
+        result["stackup_reference_assessment"] = stackup_assessment
+        result.setdefault("input_fingerprints", []).extend(stackup_assessment["sources"])
+        result.setdefault("items", []).append(dict(category="BRD叠构参考", item="BRD层数/stack-up参考核对",
+            field="stackup_reference", design=stackup_assessment["layer_count"], capability=None, unit="层",
+            status="warn_limit" if stackup_assessment["status"] == "conflict" else "info",
+            source=stackup_assessment["source"], message=stackup_assessment["note"], reference_only=True))
+        if stackup_assessment["status"] in ("reference", "conflict", "partial"):
+            result.setdefault("release_blockers", []).append(stackup_assessment["note"])
     if request.kind in ("ipc2581","odb"):
         from src.infrastructure.isolated import isolated_call
         from src.adapters.gerber_analysis import attach_gerber_result
@@ -365,9 +379,24 @@ def _analyze_deep_source(imported, request, progress=None):
                      member_ids=[loc["finding_id"]])
         result.setdefault("issues",[]).append(issue)
     result["issue_summary"]={"高":sum(r.get("severity")=="高" for r in result.get("issues",[])),
-                             "中":sum(r.get("severity")=="中" for r in result.get("issues",[])),"总计":len(result.get("issues",[]))}
+                              "中":sum(r.get("severity")=="中" for r in result.get("issues",[])),"总计":len(result.get("issues",[]))}
+    if stackup_assessment and stackup_assessment["status"] == "reference":
+        # This is the selected BRD's *design reference*, not an approved final
+        # copper contract for a possibly unrelated external CAM source.
+        copper_fields = {"min_line_width", "min_spacing", "inner_line_width", "inner_spacing",
+            "layer_min_line_width", "layer_min_spacing", "layer_neck_width", "gerber_trace_width",
+            "gerber_copper_width", "gerber_copper_neck", "gerber_copper_spacing", "gerber_copper_slot"}
+        for records in (result.get("items", []), result.get("issues", []), result.get("problem_locations", [])):
+            for row in records:
+                if row.get("field") in copper_fields:
+                    row["reference_only"] = True
+                    row["note"] = str(row.get("note") or "") + "；铜厚按当前BRD设计参考，外部同版/成品铜厚未确认"
+                    if row.get("status") in ("fail", "pass"):
+                        row["status"] = "warn_limit"
     from src.verdict import finalize_verdict
     finalize_verdict(result,geometry={"geometry_complete":False})
+    if stackup_assessment:
+        verify_sources(stackup_assessment["sources"])
     attach_parameter_snapshot(result,design)
     net_items=[]
     net_stats={}

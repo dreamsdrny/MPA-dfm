@@ -308,14 +308,14 @@ def _points(geometry):
     return [geometry]
 
 
-def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=35.0,
+def analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=None,
                     stackup=None, layer_count=None, geometry_options=None):
     from src.infrastructure.isolated import isolated_call
     return isolated_call(__name__, "_analyze_gerbers", (folder, factory, board_type, level, copper_um,
         stackup, layer_count, geometry_options), timeout=180)
 
 
-def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=35.0,
+def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="standard", copper_um=None,
                      stackup=None, layer_count=None, geometry_options=None):
     """制造图形扫描；几何覆盖独立于参数能力比对，不因无缺陷自动放行。
 
@@ -345,7 +345,8 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
     copper_um = normalize_copper_um(copper_um) if copper_um is not None else None
     capability = load_capability(board_type, level, factory)
     layers = copper_layers(dict(stackup=stackup or [], layer_count=layer_count or 0), copper_um)
-    silk_cap = capability.get("silkscreen", {})
+    from src.domain.pcb_rules import silkscreen_capability
+    silk_cap = silkscreen_capability(capability,options.get("silkscreen_method"))
     films, errors, results = [], [], []
     mask_bridge_checks = []
     copper_layer_checks = []
@@ -436,8 +437,10 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
                     rendered = obj["geometry"].intersection(solid)
                     line = obj["centerline"]
                     if not rendered.is_empty and line is not None and not solid.covers(line.buffer((width_limit-TOLERANCE)/2)):
+                        from src.domain.pcb_rules import silk_failure_status
                         add(film, rendered, "Gerber 丝印线宽", "gerber_silk_width", obj["width"], width_limit,
-                            "fail", "圆孔径实际描画线宽低于能力；已应用图层极性")
+                            silk_failure_status(capability,"min_line_width",options.get("silkscreen_method"),obj["width"],TOLERANCE),
+                            "圆孔径实际描画线宽低于当前工艺能力；工艺未知时需区分丝印/喷印；已应用图层极性")
             mask_role = "mask_" + side
             mask_films = by_role.get(mask_role, []) if mask_role not in ambiguous else []
             mask_limit = _to_mm(silk_cap.get("min_to_solder_mask"))
@@ -463,7 +466,7 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
                          else next((row for row in reversed(layers) if row["outer"]), None))
             thickness = outer_row["copper_um"] if outer_row else copper_um
             thickness_text = f"{thickness:g}um" if thickness is not None else "未获取"
-            bridge = get_sm_bridge_capability(capability, thickness)
+            bridge = get_sm_bridge_capability(capability, thickness, options.get("solder_mask_color"))
             pieces = _points(solid)
             if bridge is None:
                 errors.append(f"{role}: 外层铜厚 {thickness_text}，无阻焊桥能力档位（缺铜厚/缺表/超范围），需确认")
@@ -479,7 +482,9 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
                     # 两个开窗轮廓各有近似误差；很窄的桥也要报。
                     if 0 < distance < bridge + 2 * TOLERANCE:
                         a, b = nearest_points(pieces[i], pieces[j])
-                        failed = distance < bridge - 2 * TOLERANCE
+                        from src.domain.pcb_rules import sm_bridge_failure_status
+                        failed = (distance < bridge - 2 * TOLERANCE and
+                            sm_bridge_failure_status(capability,thickness,options.get("solder_mask_color"),distance,2*TOLERANCE)=="fail")
                         note = ("两个独立阻焊开窗之间桥宽低于下限，不能按当前制程能力生产" if failed
                                 else "桥宽接近制程下限且处于几何近似误差范围，需 CAM 复核")
                         add(film, Point((a.x+b.x)/2, (a.y+b.y)/2), "Gerber 阻焊桥", "gerber_mask_bridge",
@@ -620,6 +625,7 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
                 observed_board_size=[outline.bounds[2]-outline.bounds[0], outline.bounds[3]-outline.bounds[1]] if edge_is_authoritative else None,
                 observed_layer_count=len([f for f in films if f["role"].startswith("copper")]),
                 manufacturing_measurements=extra.get("manufacturing_measurements", []),
+                capability_input_rows=extra.get("capability_input_rows", []),
                 hole_measurements=extra.get("hole_measurements", []), hole_process_rules=extra.get("hole_process_rules", {}),
                 inspection_evidence=inspection_evidence,
                 rule_sha256=rule_sha256,
@@ -685,10 +691,13 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
         result["items"][-1]["status"] = "fail" if failed else "warn_limit"
         if first.get("check_key"):
             result["items"][-1]["check_key"] = first["check_key"]
+        if first.get("capability_path"):
+            result["items"][-1]["capability_path"] = first["capability_path"]
         result["items"][-1].update(source_id=source_id, coordinate_frame_id=source_id)
         result.setdefault("issues", []).append(make_issue(f"{'ODB' if label == 'ODB++' else 'NC' if label == 'NC Drill' else 'GBR'}-{i:02d}", label, first["item"], "高" if failed else "中",
             message, measured=first["measured"], required=first["capability"], unit=first.get("unit", "mm"),
-            count=len(checks), x=first["x_mm"], y=first["y_mm"], layer=first["layer"], note=first["note"]))
+            count=len(checks), x=first["x_mm"], y=first["y_mm"], layer=first["layer"], note=first["note"],
+            status="fail" if failed else "warn_limit"))
         result["issues"][-1].update(rule_id=first["rule_id"], limit_id=first["limit_id"],
             field=first["field"], check_key=first.get("check_key", first["field"]), comparison=first.get("comparison", ""),
             source_id=source_id, coordinate_frame_id=source_id,
@@ -712,7 +721,9 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     result["gerber_copper_um"] = bundle["copper_um"]
     result["gerber_mask_bridge_checks"] = bundle["mask_bridge_checks"]
     result["gerber_copper_layer_checks"] = bundle["copper_layer_checks"]
-    result["inspection_evidence"] = list(bundle.get("inspection_evidence", []))
+    result.setdefault("inspection_evidence", []).extend(deepcopy(bundle.get("inspection_evidence", [])))
+    from src.domain.capability_inspection import merge_input_rows
+    merge_input_rows(result, bundle.get("capability_input_rows", []))
     result.setdefault("manufacturing_measurements", []).extend(deepcopy(bundle.get("manufacturing_measurements", [])))
     for measurement in bundle.get("manufacturing_measurements", []):
         if measurement.get("x_mm") is not None or measurement.get("status") not in ("fail", "warn_limit"):

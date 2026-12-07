@@ -126,7 +126,8 @@ def test_report_keeps_nonplacement_and_separate_verification(tmp_path):
 def test_native_origin_only_view_does_not_require_cam():
     from src.application.native_board_view import native_board_model
     model=native_board_model(dict(input_brd="board.brd",native_extraction=dict(components=[dict(refdes="J1",x_mm=0,y_mm=0)])))
-    assert model["source"]=="board.brd" and model["coordinate_frame_id"]=="native-brd"
+    from src.application.source_identity import geometry_identity
+    assert model["source"]=="board.brd" and model["coordinate_frame_id"]==geometry_identity("board.brd","brd")
     assert "非本体" in model["layers"][0]["name"]
 
 

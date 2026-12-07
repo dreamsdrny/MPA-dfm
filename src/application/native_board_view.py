@@ -27,5 +27,7 @@ def native_board_model(result):
     if origins:layers.append(dict(name="器件原点标记（非本体轮廓）",role="component",geometry=unary_union(origins)))
     if not layers:return None
     model=build_view_model(layers,source=result.get("input_brd",""),notes=["BRD原生对象预览；不等于完整最终铜；不叠加其他制造来源问题"])
-    model["input_fingerprints"]=result.get("input_fingerprints",[]);model["coordinate_frame_id"]="native-brd"
+    from src.application.source_identity import geometry_identity
+    model["input_fingerprints"]=result.get("input_fingerprints",[])
+    model["coordinate_frame_id"]=geometry_identity(result["input_brd"],"brd") if result.get("input_brd") else "native-brd"
     return model

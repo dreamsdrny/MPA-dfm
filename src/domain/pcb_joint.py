@@ -393,8 +393,8 @@ def analyze_joint(sources, contract=None, limits=None, checkpoint=None):
             for index in a.keys() | b.keys():
                 for field in ("copper_um",):
                     x, y = a.get(index, {}).get(field), b.get(index, {}).get(field)
-                    status = "review" if not finite(x) or not finite(y) else "pass" if abs(x-y) <= .001 else "fail"
-                    check("joint_stackup", status, "逐层铜厚/设计基准对照；不替代板厂成品铜厚确认", [stacks[0]["id"], source["id"]], y, x, "um", "L"+str(index))
+                    status = "review" if not finite(x) or not finite(y) else "fail" if abs(x-y) > max(5., abs(x)*.25) else "pass"
+                    check("joint_stackup", status, "BRD结合stack-up基础核对；仅明显铜厚差异提示，微小换算/取整差不作复杂判断；非成品实测", [stacks[0]["id"], source["id"]], y, x, "um", "L"+str(index))
         # IPC point is a named electrical anchor, NOT an invented pad shape.
         # Exact containment in one final copper component is required. Layer
         # access comes from IPC or explicit contracts, not nearest XY guesses.

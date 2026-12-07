@@ -4,7 +4,7 @@ from math import isfinite
 from copy import deepcopy
 
 from src.adapters.pcb_configuration import list_levels
-from src.domain.stackup import copper_layers
+from src.domain.stackup import copper_layers, layer_count
 from src.domain.stackup_visual import build_visual as stackup_visual, layer_label, material_layers
 from src.domain.stackup_visual import KINDS as STACKUP_KINDS
 from src.domain.pcb_rules import normalize_copper_um, normalize_level
@@ -38,14 +38,16 @@ def import_stackup(path, current_count, copper_um):
                    source_note=payload["source_note"])
     if not doc.get("stackup"):
         raise ValueError("JSON 需包含 layer_count 和 stackup 铜层表，或 Rigid CX 的 config + catalogue")
-    count = doc.get("layer_count") or current_count
-    if current_count and count and int(float(current_count)) != int(count):
+    declared_count=layer_count(doc.get("layer_count"))
+    current_count=layer_count(current_count)
+    count = declared_count or current_count
+    if current_count and count and current_count != count:
         raise ValueError("叠构层数与当前 BRD 不一致，请确认板版本")
-    rows = copper_layers(dict(doc, layer_count=count), normalize_copper_um(copper_um) if str(copper_um or "").strip() else None)
+    blank=copper_um is None or isinstance(copper_um,str) and not copper_um.strip()
+    rows = copper_layers(dict(doc, layer_count=count), None if blank else normalize_copper_um(copper_um))
     if not rows:
         raise ValueError("未读到铜层")
     verify_sources(sources)
-    raw = doc["stackup"]
     materials = material_layers(doc.get("material_stackup"), len(rows))
     board_type = doc.get("board_type")
     if board_type is not None and board_type not in ("rigid", "flex"):
@@ -57,7 +59,7 @@ def import_stackup(path, current_count, copper_um):
         if doc.get("board_thickness") is not None and doc.get("board_thickness_mm") is not None and doc["board_thickness"] != thickness:
             raise ValueError("叠构board_thickness与board_thickness_mm冲突")
     verify_sources(sources)
-    return {"rows": deepcopy(raw.get("layers", []) if isinstance(raw, dict) else raw), "count": len(rows),
+    return {"rows": deepcopy(rows), "count": len(rows),
             "material_stackup": materials, "board_type": board_type,
             "board_thickness_mm": thickness,
             "source_note": doc.get("source_note") or "板厂确认叠构 JSON导入",

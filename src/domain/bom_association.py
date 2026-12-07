@@ -18,6 +18,22 @@ def same(first, second):
     return text(first).upper() == text(second).upper()
 
 
+def material_identifier(value):
+    """An explicit no-IPN marker is not a shared material identity.
+
+    Keep the raw BOM value in records; only identity comparisons/grouping use
+    this key. Do not strip punctuation from real part numbers or apply these
+    markers to package names, refdes or device descriptions.
+    """
+    value = text(value)
+    marker = "".join(value.upper().split())
+    if marker in ("", "N/A", "NA", "NONE", "NULL", "-", "--", "TBD", "TBC",
+                  "无", "无料号", "不需要IPN", "无需IPN", "不需要料号", "无需料号",
+                  "NOIPN", "IPNNOTREQUIRED", "NOTREQUIRED"):
+        return ""
+    return value.upper()
+
+
 def component_location(obj, *, applicable=True):
     if not applicable:
         return dict(x_mm=None, y_mm=None, location_status="无板上位置，不适用")
@@ -35,14 +51,19 @@ def associate_material(row, obj=None):
     for field, label in (("footprint", "封装"), ("side", "面别"),
                          ("part_number", "料号"), ("customer_part_number", "客户料号"),
                          ("manufacturer_part_number", "制造商料号")):
-        left = text(row.get(field))
-        right = text(obj.get(field) or (obj.get("package") if field == "footprint" else ""))
+        raw_left = text(row.get(field))
+        raw_right = text(obj.get(field) or (obj.get("package") if field == "footprint" else ""))
+        is_identity = field in ("part_number", "customer_part_number", "manufacturer_part_number")
+        left = material_identifier(raw_left) if is_identity else raw_left
+        right = material_identifier(raw_right) if is_identity else raw_right
         # No equality between IPN/CPN and MPN, and no global punctuation stripping.
         state = "not_applicable" if not applicable else "not_provided" if not left else "missing" if not right else "confirmed" if same(left, right) else "conflict"
         states[field] = state
         note = ("不适用" if not applicable else "BOM未提供；保留设计来源值，不视为冲突" if not left else
                 "器件清单未提供，尚未验证" if not right else "明确字段一致" if state == "confirmed" else "明确字段不一致")
-        details[field] = dict(status=state, bom=left, design=right, note=note)
+        if is_identity and raw_left and not left:
+            note = "BOM为无料号/不需要IPN占位声明，不能作为物料身份或分组依据"
+        details[field] = dict(status=state, bom=raw_left, design=raw_right, note=note)
         if state == "conflict":
             conflicts.append(label + "与器件清单明确字段冲突")
         elif state == "missing" and field in ("footprint", "side"):
@@ -62,7 +83,7 @@ def associate_material(row, obj=None):
     identity_fields = ("part_number", "customer_part_number", "manufacturer_part_number")
     identity = "not_applicable" if not applicable else "conflict" if any(states[k] == "conflict" for k in identity_fields) else "confirmed" if any(states[k] == "confirmed" for k in identity_fields) else "unverified"
     candidate = None
-    if applicable and text(row.get("manufacturer_part_number")) and text(obj.get("value")):
+    if applicable and material_identifier(row.get("manufacturer_part_number")) and text(obj.get("value")):
         candidate = dict(bom_mpn=text(row["manufacturer_part_number"]), cad_value=text(obj["value"]),
                          status="text_equal" if same(row["manufacturer_part_number"], obj["value"]) else "unverified",
                          approved=False, note="CAD Value仅作候选，不能代替制造商料号或批准映射")
@@ -107,8 +128,12 @@ def association_graph(rows, source):
     materials, instances, models, links = {}, {}, {}, []
     for row in rows:
         material = row.get("material", {})
-        keys = [material.get(k) for k in ("part_number", "customer_part_number", "manufacturer", "manufacturer_part_number")]
-        material_id = identity("material-", [source, keys, None if any(keys) else row.get("source_row") or row.get("refdes")])
+        keys = [material_identifier(material.get(k)) for k in
+                ("part_number", "customer_part_number", "manufacturer_part_number")]
+        # A manufacturer alone, or the same placeholder on several objects,
+        # cannot collapse different devices into a single material node.
+        material_id = identity("material-", [source, keys, text(material.get("manufacturer")),
+            None if any(keys) else [row.get("source_row"), row.get("refdes")]])
         materials.setdefault(material_id, dict(material, material_id=material_id))
         instance_id = model_id = None
         if row.get("refdes_status") == "associated":

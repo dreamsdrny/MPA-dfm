@@ -57,7 +57,7 @@ class MainWindow:
         self.factory = tk.StringVar(value="hongban")
         self.board_type = tk.StringVar(value="rigid")
         self.capability_level = tk.StringVar(value="standard")
-        self.copper_um = tk.StringVar(value="35")
+        self.copper_um = tk.StringVar(value="")
         self.net_list_var = tk.StringVar()
         self.autofill_var = tk.BooleanVar(value=True)
         self.checker_name = tk.StringVar(value="BRD-AI")

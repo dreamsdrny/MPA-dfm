@@ -11,6 +11,10 @@ from src.infrastructure.snapshots import verify_sources
 from src.domain.finding_identity import identity
 from src.domain.verdict import finalize_verdict
 
+PORTABLE_OPTIONS=frozenset({"scan_limits","object_rules","design_rules","copper_balance","configuration_sources",
+    "joint_analysis","joint_scan_limits","joint_contract_sources","silkscreen_method","solder_mask_color",
+    "hole_process_rules","limits"})
+
 
 def analyze_sources(imported, settings, bom_path="", progress=None):
     from src.application.qt_workbench import analyze_source
@@ -24,6 +28,9 @@ def analyze_sources(imported, settings, bom_path="", progress=None):
     if len(boards)>9 or len({(r['kind'],r['source']) for r in boards})!=len(boards):
         raise ValueError("来源数量超过9个或存在重复来源，拒绝重复分析")
     auxiliary = [r for r in settings.get("supplements", []) if r["kind"] not in ("brd", "odb", "ipc2581", "gerber")]
+    # Analyze the explicitly selected BRD first so its real layer table is
+    # available as design reference, independent of file-selection order.
+    boards.sort(key=lambda r: r["kind"] != "brd")
     all_sources = [s for record in boards + auxiliary for s in record["sources"]]
     all_sources += list(settings.get("bom_sources", [])) + list(settings.get("stackup_sources", []))
     all_sources += list(settings.get("options", {}).get("configuration_sources", []))
@@ -31,6 +38,7 @@ def analyze_sources(imported, settings, bom_path="", progress=None):
     factory=normalize_factory(settings["factory"])
     rule_hash=capability_fingerprint(factory)
     result = None;models = [];ledger = [];inventories = [];failures = [];first_snapshot=None;material_rows=[];joint_results={}
+    stackup_reference = None
     for number, record in enumerate(boards, 1):
         checkpoint()
         progress(f"资料集 {number}/{len(boards)}：{record['kind'].upper()} / {record['source']}；独立比较所选板厂能力")
@@ -39,11 +47,13 @@ def analyze_sources(imported, settings, bom_path="", progress=None):
         current["_joint_child"] = True
         current["supplements"] = auxiliary
         current["step"] = record.get("data", {}).get("selected_step")
+        if record["kind"] != "brd" and stackup_reference:
+            current.setdefault("design", {})["_selected_brd_stackup_reference"] = deepcopy(stackup_reference)
         omitted_options=[]
         if number>1:
             # Only general settings are portable. XY/ID-bound pad/hole policies
             # from the primary must not be applied to another coordinate owner.
-            portable={"scan_limits","object_rules","copper_balance","configuration_sources","joint_analysis","joint_scan_limits","joint_contract_sources"}
+            portable=PORTABLE_OPTIONS
             omitted_options=[key for key in current.get("options",{}) if key not in portable]
             current["options"]={k:v for k,v in current.get("options",{}).items() if k in portable}
         source_key = identity("input-", [record["kind"], record["source"], current["step"], record["sources"]])
@@ -60,6 +70,11 @@ def analyze_sources(imported, settings, bom_path="", progress=None):
             progress(note)
             continue
         extra = deepcopy(payload["result"])
+        if record["kind"] == "brd":
+            from src.application.brd_stackup_reference import reference_from_result
+            reference = reference_from_result(extra)
+            if reference and reference.get("status") != "conflict":
+                stackup_reference = reference
         joint_results[record["source"]] = deepcopy(extra)
         if extra.get("factory")!=factory or extra.get("rule_sha256")!=rule_hash:
             raise ValueError("来源分析使用的板厂/能力规则与资料集请求不一致")
@@ -69,6 +84,9 @@ def analyze_sources(imported, settings, bom_path="", progress=None):
         for row in extra.get("layer_measurements",[]):
             row["coordinate_frame_id"]=(payload.get("model") or {}).get("coordinate_frame_id")
             row["input_source"]=record["source"]
+            row["input_source_id"]=source_key
+        extra["input_source"]=record["source"]
+        extra["input_source_id"]=source_key
         _bind_unowned_findings(extra, source_key)
         extra.setdefault("input_fingerprints",[]).extend(deepcopy(extra.get("analysis_fingerprints",[])))
         for row in extra.get("items", []):

@@ -29,6 +29,10 @@ def finalize_verdict(result, geometry=None):
     if error_count:
         reasons.append(f"存在 {error_count} 项不符合制程能力")
     reasons.extend(result.get("release_blockers") or [])
+    pending=[r for r in items if str(r.get("check_key", "")).startswith("capability:") and
+             r.get("coverage_state") not in ("已判定", "已由检查判定")]
+    if pending:
+        reasons.append(f"能力逐项核查仍有 {len(pending)} 项缺数据、参考值待确认或证据待复核，不得自动放行")
     if result.get("position_review_count"):
         reasons.append(f"丝印位置存在 {result['position_review_count']} 处需复核候选，不能直接放行")
     if geometry is not None:

@@ -398,7 +398,9 @@ def test_brd_native_pipeline_is_not_bypassed_in_three_source_run(tmp_path):
     pipeline.assert_called_once()
     assert {row['kind'] for row in r['source_analyses']}=={'brd','odb','gerber'}
     assert all(row['status']=='checked' for row in r['source_analyses'])
-    assert r['verdict_code']=='review' and not r['releasable']
+    # 08-31 now supplies the rigid 0.3–3.5mm thickness range. The native
+    # sentinel 100mm must remain FAIL after merging three sources (not review).
+    assert r['verdict_code']=='fail' and not r['releasable']
 
 
 def test_qt_stale_batch_callback_cannot_commit(app,tmp_path):

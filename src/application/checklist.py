@@ -17,7 +17,7 @@ class ChecklistRequest:
     factory: str = "hongban"
     board_type: str = "rigid"
     level: str = "standard"
-    copper_um: str | float = "35"
+    copper_um: str | float | None = None
     checker: str = "BRD-AI"
     demo: bool = False
 

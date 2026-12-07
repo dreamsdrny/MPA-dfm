@@ -210,8 +210,9 @@ def _column_map(header_cells):
                 unknown.append(text)
             continue
         columns[text] = name
-        if name not in mapping.values():
-            mapping[index] = name
+        if name in mapping.values():
+            raise ValueError("BOM同义表头重复/歧义："+text+" → "+name)
+        mapping[index] = name
     return mapping, unknown, columns
 
 
@@ -220,6 +221,10 @@ def _detect_header(matrix, scan=60, min_score=1):
     best = None
     for index, cells in enumerate(matrix[:scan]):
         if not cells:
+            continue
+        # Ordinary data rows can contain words that are column aliases. Only
+        # candidate headers should trigger the duplicate-column contract.
+        if not any(ALIASES.get(_key(_cell_text(cell)))=="refdes" for cell in cells):
             continue
         mapping, unknown, columns = _column_map(cells)
         fields = set(mapping.values())

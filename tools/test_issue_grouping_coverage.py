@@ -105,13 +105,14 @@ def test_capability_coverage_sheet_lists_every_item(gerber_result, tmp_path):
     coverage = gerber_result["capability_coverage"]
     assert len(body) == coverage["total"] == len(coverage["ledger"])
     states = [row[4] for row in body]
-    assert set(states) <= {"已由检查判定", "已判定", "缺数据", "未接入", "部分检查", "已取得数据"}
+    pending={"缺数据", "部分检查", "已取得数据", "参考值待确认", "证据待复核", "不适用待复核"}
+    assert set(states) <= {"已由检查判定", "已判定", "未接入"} | pending
     # 统计与台账必须一致：每个未判定项都能在这里找到“需要什么资料”
-    assert sum(s in ("缺数据", "部分检查", "已取得数据") for s in states) == coverage["missing"]
+    assert sum(s in pending for s in states) == coverage["missing"]
     assert states.count("未接入") == coverage["unmapped"]
     judged = sum(1 for state in states if state in ("已由检查判定", "已判定"))
     assert judged == coverage["judged_total"] == coverage["covered"] + coverage["judged"]
-    need = [row[7] for row in body if row[4] in ("缺数据", "未接入", "部分检查", "已取得数据")]
+    need = [row[7] for row in body if row[4] in pending | {"未接入"}]
     assert need and all(text for text in need)
     tail = "\n".join(str(cell.value or "") for row in sheet.iter_rows(min_row=sheet.max_row - 1) for cell in row)
     assert "不计入通过项" in tail

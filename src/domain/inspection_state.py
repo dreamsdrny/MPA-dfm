@@ -27,6 +27,8 @@ def check_key(field):
 
 def reconcile_inspections(result):
     """Reconcile data gaps with real scans; never erase failures or unrelated gaps."""
+    from src.domain.capability_inspection import merge_geometry_coverage
+    merge_geometry_coverage(result)
     items = [row for row in result.setdefault("items", []) if row.get("source") != "统一检查状态"]
     groups = defaultdict(list)
     for item in items:
@@ -115,6 +117,10 @@ def reconcile_inspections(result):
         # Rebuild counts from capability-path ledger, never increment counters on
         # repeated reconciliation or promote a partial scan to a complete check.
         for entry in cap.get("ledger", []):
+            if entry.get("check_key", "").startswith("capability:"):
+                # Typed compound/reference/document checks own their lifecycle.
+                # A warning or a single scalar is not a complete compound PASS.
+                continue
             state = states_by_key.get(check_key(entry.get("check_key", "")))
             if not state:
                 continue
@@ -136,7 +142,7 @@ def reconcile_inspections(result):
         if ledger is not None:
             cap.update(covered=sum(e["state"] == "已由检查判定" for e in ledger),
                        judged=sum(e["state"] == "已判定" for e in ledger),
-                       missing=sum(e["state"] in ("缺数据", "部分检查", "已取得数据") for e in ledger),
+                       missing=sum(e["state"] not in ("已判定", "已由检查判定", "未接入") for e in ledger),
                        unmapped=sum(e["state"] == "未接入" for e in ledger),
                        partial=sum(e["state"] == "部分检查" for e in ledger))
         cap["judged_total"] = cap.get("covered", 0) + cap.get("judged", 0)

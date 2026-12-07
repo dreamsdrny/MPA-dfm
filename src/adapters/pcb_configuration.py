@@ -1,5 +1,7 @@
 """PCB rule configuration and provenance, separate from capability decisions."""
 from pathlib import Path
+from copy import deepcopy
+from functools import lru_cache
 
 from src.adapters.configuration import read_yaml
 from src.domain.pcb_rules import DEFAULT_FACTORY, FACTORY_FILES, normalize_factory, normalize_level, select_capability
@@ -26,7 +28,20 @@ def capability_fingerprint(factory=DEFAULT_FACTORY):
 
 
 def load_capability_db(factory=DEFAULT_FACTORY):
-    return _load_yaml(FACTORY_FILES[normalize_factory(factory)])
+    factory=normalize_factory(factory)
+    # Hash-bound cache avoids repeatedly parsing the complete survey archive.
+    # Callers get independent trees; changes on disk and signature validation
+    # are still checked every time, including across an analysis run.
+    digest=capability_fingerprint(factory)
+    return deepcopy(_capability_db(FACTORY_FILES[factory],digest))
+
+
+@lru_cache(maxsize=8)
+def _capability_db(filename,digest):
+    data=_load_yaml(filename)
+    if fingerprint(configuration_root()/filename)["sha256"]!=digest:
+        raise ValueError("PCB 能力 YAML 在读取期间发生变化，请重新分析")
+    return data
 
 
 def load_capability(board_type="rigid", level="standard", factory=DEFAULT_FACTORY):

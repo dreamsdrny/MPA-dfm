@@ -6,6 +6,7 @@ from shapely.geometry import GeometryCollection
 
 
 def odb_process_inputs(path, layout, overrides=None):
+    from src.domain.feature_ownership import surviving_features
     from src.infrastructure.archives import InputContainer
     options = {}
     with InputContainer(path) as container:
@@ -27,13 +28,13 @@ def odb_process_inputs(path, layout, overrides=None):
         if film.get("status") != "parsed":
             continue
         if film["role"] == "copper":
-            regions = [dict(net=f.get("net", ""),geometry=from_wkb(f["geometry_wkb"]))
-                       for f in film["records"] if f.get("polarity") == "P" and f.get("geometry_wkb") and f.get("net")]
+            regions = [dict(net=f["net"],geometry=shape)
+                       for f,shape in surviving_features(film,lambda r:bool(r.get("net")))]
             films.append(dict(role=f"copper_L{film['copper_index']}", copper_index=film["copper_index"],
                               path=film["source"], geometry=from_wkb(film["geometry_wkb"]),net_regions=regions))
         if film["role"] != "drill":
             continue
-        for feature in film["records"]:
+        for feature,shape in surviving_features(film):
             if feature.get("polarity") != "P" or not feature.get("geometry_wkb"):
                 continue
             ident = f"{film['name']}:{feature['index']}"
@@ -45,7 +46,6 @@ def odb_process_inputs(path, layout, overrides=None):
             # Only the explicit boolean tokens are recognized. Unknown ODB
             # attributes remain unknown; .pad_usage alone is not fill evidence.
             boolean = {True:True, False:False, "1":True, "0":False, "yes":True, "no":False}
-            shape = from_wkb(feature["geometry_wkb"])
             hole = dict(id=ident, geometry=shape, source=film["source"], kind="via" if feature.get("kind") == "VIA" else None,
                         net=feature.get("net", ""), start_layer=film.get("start_layer"),end_layer=film.get("end_layer"),
                         diameter_mm=feature.get("diameter_mm"), alignment_confirmed=True, brd_alignment=False,

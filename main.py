@@ -93,7 +93,7 @@ def main():
 if __name__ == "__main__":
     try:
         # 调用主入口函数：内部完成启动准备、参数解析，并返回退出码
-        main()
+        sys.exit(main())
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)   # 错误信息写入 stderr，不污染 stdout
         raise SystemExit(1) from exc

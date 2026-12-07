@@ -25,7 +25,7 @@ CAP_ITEMS = {
     "panel/max_working_panel": ("拼板", "最大工作板尺寸", "panel_size_x", "le",
                                 "拼板尺寸 X/Y (mm)"),
     "panel/max_array": ("拼板", "最大阵列尺寸", None, None, "拼板图/阵列排布"),
-    "panel/min_pcs": ("拼板", "最小拼板数量", None, None, "拼板图 (PCS 数)"),
+    "panel/min_pcs": ("拼板", "最小PCS尺寸", None, None, "单板PCS外形尺寸(mm)，不是拼板数量"),
     "panel/min_breakaway_rail": ("拼板", "最小工艺边", "process_edge_mm", "ge",
                                  "工艺边宽度 (mm)"),
     # ---- 线路 ----
@@ -86,6 +86,9 @@ CAP_ITEMS = {
                                  "丝印间隙 (mm)"),
     "silkscreen/min_to_solder_mask": ("丝印", "丝印到阻焊", "silkscreen_to_mask", "ge",
                                       "丝印到阻焊距离 (mm)"),
+    "silkscreen/min_to_solder_mask_over_copper": (
+        "丝印", "铜面文字到阻焊", None, None,
+        "确认文字是否印在铜面与底材间，并实测文字到阻焊距离 (mm)"),
     "silkscreen/min_char_size": ("丝印", "最小字符尺寸", "silkscreen_char_width", "ge",
                                  "丝印字符宽/高 (mm)"),
     "silkscreen/min_to_outline": ("丝印", "丝印离成型线", "silkscreen_to_outline", "ge",
@@ -130,7 +133,7 @@ CAP_ITEMS = {
 from src.domain.manufacturing_inspection_catalog import EXTRA_CAP_ITEMS
 CAP_ITEMS.update(EXTRA_CAP_ITEMS)
 CAP_ITEMS["panel/max_working_panel"] = ("拼板", "最大工作板尺寸", "max_working_panel", None, "明确工作板尺寸，不能用单板外形冒充")
-CAP_ITEMS["panel/min_pcs"] = ("拼板", "最小拼板数量", "panel_min_pcs", None, "明确拼板PCS数量与正确count/pcs单位")
+CAP_ITEMS["panel/min_pcs"] = ("拼板", "最小PCS尺寸", "panel_min_pcs", None, "明确PCS尺寸及mm单位，不是数量")
 CAP_ITEMS["drill/min_laser_blind"] = ("钻孔", "最小激光盲孔", "min_laser_blind", None, "明确激光工艺和盲孔跨度/实际工具孔径")
 CAP_ITEMS["trace/hole_to_hole_spacing/pth_to_blind"] = ("线路", "通孔到盲孔孔壁间距", "pth_to_blind_spacing", None, "明确网络/孔型/共同层段的孔壁距离")
 CAP_ITEMS["trace/hole_to_hole_spacing/blind_to_blind"] = ("线路", "盲孔到盲孔孔壁间距", "blind_to_blind_spacing", None, "明确网络/孔型/共同层段的孔壁距离")
@@ -145,8 +148,16 @@ def _flatten(node, path: Tuple[str, ...] = (), out=None) -> List[Tuple[str, dict
         if "value" in node or "width_mil" in node or "height_mil" in node:
             out.append(("/".join(path), node))
             return out
+        if path and not any(isinstance(v,(dict,list)) for k,v in node.items() if k not in ("note","unit")):
+            out.append(("/".join(path), {"value": node, "compound": True}))
+            return out
+        if len(path)==2 and path[0]=="surface_finish":
+            out.append(("/".join(path), {"value": node, "compound": True}))
+            return out
         for key, val in node.items():
             _flatten(val, path + (key,), out)
+    elif isinstance(node, list) and path:
+        out.append(("/".join(path), {"value": node, "unit": "", "compound": True}))
     return out
 
 
@@ -175,6 +186,9 @@ def _raw_text(node: dict) -> str:
 def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                   num, to_mm) -> Tuple[List[dict], dict]:
     """返回 (补充的能力库覆盖行, 统计)。已判定的项不重复。"""
+    if capability.get("inspection_rules"):
+        from src.domain.capability_inspection import capability_ledger
+        return [], capability_ledger(capability, existing_items)
     leaves = _flatten(capability or {})
     rows: List[dict] = []
     ledger: List[dict] = []
@@ -187,7 +201,7 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
         else:
             top = path.split("/")[0]
             cat, name = top, path.split("/")[-1].replace("_", " ")
-            field, direction, need = None, None, "能力库未映射的设计字段"
+            field, direction, need = "capability:"+path, None, "通过工艺/对象配置capability_inputs提交本项明确单位/范围/报告证据"
 
         # Retain canonical identity when disabling scalar comparisons: geometry
         # and explicitly sourced measurements still reconcile this exact rule.
@@ -262,13 +276,13 @@ def coverage_rows(capability: dict, design: dict, existing_items: List[dict],
                 "category": cat, "item": name, "design": None,
                 "capability": _cap_in_mm(node), "unit": "",
                 "status": "info",
-                "message": f"能力项 {_raw_text(node)}: 程序没有对应设计字段, 需 {need}",
-                "note": "能力库覆盖清单: 该项未接入自动判定",
+                "message": f"能力项 {_raw_text(node)}: 未取得匹配量测/证据, 需 {need}",
+                "note": "能力库覆盖清单: 可通过capability_inputs执行数值/证据核查，不代表BRD可反推实测",
                 "field": canonical_field or "", "source": "能力库",
-                "coverage_state": "未接入",
+                "coverage_state": "缺数据",
                 "capability_path": path,
             })
-            unmapped += 1
+            missing += 1
         # 补充行同时进台账，报告页可以一次看全“哪些判了、哪些没判”
         last = rows[-1]
         ledger.append({"category": cat, "item": name, "capability": _raw_text(node),

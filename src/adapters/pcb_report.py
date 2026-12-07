@@ -98,7 +98,7 @@ def _needs_detail_page(group: dict) -> bool:
     if str(group.get("status") or "") == "info":
         return False
     return str(group.get("coverage_state") or "") not in (
-        "缺数据", "未接入", "部分检查", "已取得数据")
+        "缺数据", "未接入", "部分检查", "已取得数据", "参考值待确认", "证据待复核", "不适用待复核")
 
 
 def _apply_sheet_selection(wb, exclude_sheets) -> None:
@@ -710,9 +710,9 @@ def build_dfm_workbook(analysis: dict, board_meta: Optional[dict] = None, *, pic
         style_header(wsv, 3, len(cov_headers))
         for c, w in zip(range(1, len(cov_headers) + 1), (6, 12, 30, 18, 16, 14, 12, 58, 18, 34)):
             wsv.column_dimensions[get_column_letter(c)].width = w
-        verdict_text = {"pass": "符合", "fail": "不符合", "warn_limit": "接近上限", "info": "未判定", "review": "需复核"}
+        verdict_text = {"pass": "符合当前范围", "fail": "不符合", "warn_limit": "需复核", "info": "未判定", "review": "需复核"}
         fills = {"已由检查判定": "E2EFDA", "已判定": "E2EFDA", "缺数据": "FFEB9C", "未接入": "FFC7CE",
-                 "部分检查": "FFEB9C", "已取得数据": "FFEB9C"}
+                 "部分检查": "FFEB9C", "已取得数据": "FFEB9C", "参考值待确认": "FFEB9C", "证据待复核": "FFEB9C", "不适用待复核": "FFEB9C"}
         row = 4
         ordered = sorted(coverage_ledger, key=lambda r: (r["state"], r["category"], r["item"]))
         for number, item in enumerate(ordered, 1):

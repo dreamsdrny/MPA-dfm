@@ -22,8 +22,9 @@ def film(function, diameter=0.5, second_x=0.6):
 class CopperStackupDFM(unittest.TestCase):
     def test_bridge_um_boundaries_and_no_extrapolation(self):
         cap = load_capability()
-        for thickness, required in [(18, .0889), (35, .0889), (35.01, .1016),
-                                     (52.5, .1016), (52.51, .1143), (70, .1143)]:
+        # 08-31 survey: unspecified color uses stricter known black-oil limit.
+        for thickness, required in [(18, .09), (35, .09), (35.01, .1),
+                                     (52.5, .1), (52.51, .115), (70, .115)]:
             with self.subTest(thickness=thickness):
                 self.assertAlmostEqual(get_sm_bridge_capability(cap, thickness), required)
         self.assertIsNone(get_sm_bridge_capability(cap, 70.01))
@@ -42,7 +43,9 @@ class CopperStackupDFM(unittest.TestCase):
             analyze_design(dict(copper_oz=2))
         result = analyze_design(dict(copper_um=70, copper_oz=1, solder_mask_bridge=.1))
         row = next(row for row in result["items"] if row["field"] == "solder_mask_bridge")
-        self.assertEqual(row["status"], "fail")
+        # At 70um the updated green-oil limit is 100um, black is 115um.
+        # Unknown color must be review, not a proved manufacturing failure.
+        self.assertEqual(row["status"], "warn_limit")
         self.assertEqual(result["copper_um"], 70)
         self.assertNotIn("copper_oz", result)
 
@@ -119,9 +122,11 @@ class CopperStackupDFM(unittest.TestCase):
             self.assertFalse(any(row["field"] == "gerber_mask_bridge" for row in thin["checks"]))
             bridges = [row for row in thick["checks"] if row["field"] == "gerber_mask_bridge"]
             self.assertEqual(len(bridges), 1)
-            self.assertEqual(bridges[0]["status"], "fail")
+            self.assertEqual(bridges[0]["status"], "warn_limit")  # color unknown: green can satisfy 100um
             result = attach_gerber_result(analyze_design({}), thick)
-            self.assertFalse(result["passed"])
+            self.assertFalse(result["releasable"])
+            black = analyze_gerbers(folder,copper_um=70,geometry_options=dict(solder_mask_color="黑色"))
+            self.assertTrue(any(r["field"]=="gerber_mask_bridge" and r["status"]=="fail" for r in black["checks"]))
             unknown = analyze_gerbers(folder, copper_um=105)
             self.assertTrue(any("无阻焊桥能力" in error for error in unknown["errors"]))
             (folder/"test.gts").write_text(film("Soldermask,Top", second_x=.501))

@@ -41,7 +41,7 @@ class ManufacturingEvidence:
         if required is not None and status in ("fail", "warn_limit") and has_point:
             witness = film or dict(role=scope or "文件实测", path=source, brd_alignment=False)
             self.emit(witness, point, label, "measured_"+key, actual, required, status, note, unit=unit,
-                      check_key=key, comparison="max" if comparison == "max" else "min")
+                      check_key=key, capability_path=path, comparison="max" if comparison == "max" else "min")
 
     def absent(self, key, label, need, scope="", source=""):
         self.checkpoint()

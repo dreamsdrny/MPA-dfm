@@ -62,7 +62,7 @@ class SMTPanel(ttk.Frame):
         bar.add(ttk.Label(bar, text="SMT 供应商", style="Section.TLabel"))
         self.supplier = tk.StringVar(master=self, value="立景 / Lijing")
         self.supplier_combo = ttk.Combobox(bar, textvariable=self.supplier, state="readonly", width=18,
-            values=("立景 / Lijing", "同兴达 / TXD", "外部配置"))
+            values=("立景 / Lijing", "同兴达 / TXD", "共进 / Gongjing", "外部配置"))
         bar.add(self.supplier_combo)
         self.supplier_combo.bind("<<ComboboxSelected>>", lambda _: self._select_supplier())
         self.import_button = ttk.Button(bar, text="选择外部能力文件…", command=self.import_yaml)
@@ -214,7 +214,7 @@ class SMTPanel(ttk.Frame):
             self.baseline = load_smt_profile(root / "internal/smt/smt_design_rules.yaml")
             filename = self._builtin_profile()
             if filename is None:
-                self.summary.set("供应商未识别：请选择「立景 / Lijing」「同兴达 / TXD」或导入外部能力文件")
+                self.summary.set("供应商未识别：请选择「立景 / Lijing」「同兴达 / TXD」「共进 / Gongjing」或导入外部能力文件")
                 return
             self._apply_profile(load_smt_profile(root / "suppliers/smt" / filename))
         except (OSError, ValueError) as exc:
@@ -225,6 +225,8 @@ class SMTPanel(ttk.Frame):
         value = self.supplier.get().upper()
         if "TXD" in value or "同兴达" in self.supplier.get():
             return "smt_capability_txd.yaml"
+        if "GONGJING" in value or "共进" in self.supplier.get():
+            return "smt_capability_gongjing.yaml"
         if "LIJING" in value or "立景" in self.supplier.get():
             return "smt_capability_lijing.yaml"
         return None

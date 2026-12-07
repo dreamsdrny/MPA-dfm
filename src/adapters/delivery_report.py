@@ -195,6 +195,9 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
             detail.cell(detail.max_row,3).comment=Comment(str(entry["suggestion"]),"EQ原建议")
         if revised:detail_text(detail,"改进方向与复核",closing+"\n建议尚未执行，不代表已经修复；不生成虚构改善后PCB图片。")
         text_writer(detail,"状态 / 范围",f"{entry.get('severity','复核')} / {STATUS.get(entry.get('status'),entry.get('status'))}；{len(members)}条原始记录；不同原因/状态完整列在下表，不用合并抵消不符合")
+        if entry.get("summary_family"):
+            text_writer(detail,"层面 / 位置备注", "涉及层/面："+" / ".join(entry.get("family_layers", []))
+                +f"；共{len(members)}条原始位置记录。每条X/Y及来源见下表；不同来源坐标分别保留，不混合绘图。")
         gallery=list(enumerate(members,1)) if meta.get("report_layout")=="detailed" else [next(((i,m) for i,m in enumerate(members,1) if finite(m.get("x_mm")) is not None and finite(m.get("y_mm")) is not None),(1,members[0]))]
         for gallery_index,(index,member) in enumerate(gallery,1):
             checkpoint()
@@ -226,7 +229,7 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
         _append(detail,headers);table_header=detail.max_row;detail._report_header_row=table_header
         for c in detail[table_header]:c.fill=PatternFill("solid",fgColor=BLUE);c.font=Font(bold=True,color="FFFFFF")
         for i,member in enumerate(members,1):
-            evidence="\n".join((f"{k}: " if revised else "")+str(member[k]) for k in ("rule","reason","note","status","source","comparison_source") if member.get(k))
+            evidence="\n".join((f"{k}: " if revised else "")+str(member[k]) for k in ("rule","reason","note","status","source","comparison_source","source_id","coordinate_frame_id") if member.get(k))
             if not member.get("reason") and member.get("description"):
                 evidence+="\n"+str(member["description"])
             first_row=detail.max_row+1
@@ -268,6 +271,8 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
         cover.merge_cells(start_row=row,start_column=1,end_row=row,end_column=6)
         _link(cover,row,1,"来源哈希 / 分析依据 / 未完成范围","#'分析依据'!A1")
     audit=_sheet(wb,"分析依据",["范围 / 项目","来源 / 说明"],[24,130])
+    from src.adapters.stackup_reference_report import append_stackup_reference
+    append_stackup_reference(wb, pcb)
     for scope,result in (("PCB",pcb),("SMT",smt)):
         if revised:
             for source in (result or {}).get("source_analyses",[]):

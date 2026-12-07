@@ -112,6 +112,12 @@ def analyze_smt_workflow(doc, key, facts, design=None, evidence_path="", gerber_
         assembly=scan_assembly(prepared,prepared_inputs["films"],prepared_inputs["input_errors"])
         result["assembly_findings"],result["assembly_coverage"]=assembly["findings"],assembly["coverage"]
         result["assembly_errors"]=assembly["errors"]
+        if "共进" in str(doc["meta"]["factory"]) or "gongjing" in str(doc["meta"]["factory"]).lower():
+            from src.domain.smt_gongjing import scan_gongjing_checks
+            gj=scan_gongjing_checks(facts, prepared)
+            result["assembly_findings"].extend(gj["findings"])
+            result["assembly_coverage"].extend(gj["coverage"])
+            result["assembly_errors"].extend(gj["errors"])
         verify_sources(rule_sources)
         result["assembly_rule_fingerprints"]=rule_sources
         result["assembly_rules_path"]=assembly_rules_path
@@ -193,6 +199,12 @@ def analyze_smt_workflow(doc, key, facts, design=None, evidence_path="", gerber_
         from src.domain.smt_manufacturing import CHECKS
         result["assembly_coverage"]=[dict(check_key=k,label=label,phase="unavailable",verdict="review",checked=0,missing=1,
             required_data=need,source="未提供对象资料",full_board_complete=False) for k,(label,need) in CHECKS.items()]
+        if "共进" in str(doc["meta"]["factory"]) or "gongjing" in str(doc["meta"]["factory"]).lower():
+            from src.domain.smt_gongjing import scan_gongjing_checks
+            gj=scan_gongjing_checks(facts)
+            result.setdefault("assembly_findings",[]).extend(gj["findings"])
+            result["assembly_coverage"].extend(gj["coverage"])
+            result.setdefault("assembly_errors",[]).extend(gj["errors"])
         if assembly_rules_path:
             raise ValueError("已选装配补充规则但没有对象几何资料，请启用自动关联或选择对象JSON")
         if odb_path or step_path or model_path:

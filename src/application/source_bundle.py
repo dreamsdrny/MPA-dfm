@@ -114,6 +114,9 @@ def attach_bom(result, path, design=None, odb_path="", odb_step=None, *, bom=Non
             rule_id=identity("rule-",[row["rule"],row["reason"],row["status"]]),
             x_mm=row.get("x_mm"),y_mm=row.get("y_mm"),note=row["reason"],
             coordinate_system="brd",coordinate_frame_id="native-brd",coordinate_source=analysis.get("input_brd", ""),measured=None,required=None))
+        if analysis.get("input_brd"):
+            from src.application.source_identity import register_geometry
+            register_geometry(result,analysis["input_brd"],"brd",[point])
         result.setdefault("problem_locations",[]).append(point)
         issue.update(rule_id=point["rule_id"],member_ids=[point["finding_id"]],picture=False,
             suggestion="核对所列位号、BOM物料用途、DNP和各来源完整性；分别查看BRD与ODB++核对结果，不凭缺提取判漏件")

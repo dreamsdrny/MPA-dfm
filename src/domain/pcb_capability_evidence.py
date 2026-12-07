@@ -2,6 +2,15 @@
 
 
 def capability_specs(node, prefix=""):
+    if not prefix and isinstance(node, dict) and "inspection_rules" in node:
+        # Rule implementation/source metadata is not thousands of additional
+        # supplier requirements. Inventory the real capability paths once.
+        rows = capability_specs({k: v for k, v in node.items() if k != "inspection_rules"})
+        for path, rule in node["inspection_rules"].items():
+            units = {s.get("unit", "") for s in rule.get("criteria", [])}
+            rows.setdefault(path, dict(value=rule.get("source_value"),
+                unit=next(iter(units)) if len(units) == 1 else "", label=rule.get("label", path)))
+        return rows
     rows = {}
     if isinstance(node, list):
         for index, value in enumerate(node):

@@ -5,7 +5,7 @@ source changes before/after comparison belong to application.smt_bom.
 """
 from collections import defaultdict
 from src.domain.bom_scope import nonplacement_reason
-from src.domain.bom_association import associate_material, nonplacement_association, association_graph
+from src.domain.bom_association import associate_material, nonplacement_association, association_graph, material_identifier
 
 
 def object_role(row):
@@ -126,30 +126,32 @@ def compare_brd_bom(bom, native, *, inventory_complete=False, inventory_reason="
     packages = defaultdict(set)
     refs = defaultdict(list)
     for row in bom["rows"]:
-        if not _special(row) and not nonplacement_reason(row) and row.get("part_number") and row.get("footprint"):
-            key = row["part_number"].strip().upper()
+        if not _special(row) and not nonplacement_reason(row) and material_identifier(row.get("part_number")) and row.get("footprint"):
+            key = material_identifier(row["part_number"])
             packages[key].add(row["footprint"].strip().upper())
             refs[key].append(row["refdes"])
     for key, footprints in packages.items():
         if len(footprints) > 1:
-            finding("同料号多封装", key + " 对应多个封装：" + ", ".join(sorted(footprints)) + "；需核对一码一物", refs[key][0], "fail")
+            finding("同料号多封装", key + " 对应多个设计封装名：" + ", ".join(sorted(footprints)) +
+                "；名称不同不证明物理不兼容，可能为同器件库的不同模型/别名；需器件库映射或焊盘/引脚证据复核，不自动判冲突", refs[key][0], "review")
     cad_packages=defaultdict(set)
     cad_refs=defaultdict(list)
     for ref,obj in cad_by_ref.items():
         if _special(obj) or _special(bom_by_ref.get(ref, {})) or nonplacement_reason(bom_by_ref.get(ref, {})):
             continue
-        pn=obj.get("part_number") or bom_by_ref.get(ref,{}).get("part_number")
+        pn=material_identifier(obj.get("part_number")) or material_identifier(bom_by_ref.get(ref,{}).get("part_number"))
         if pn and obj.get("footprint"):
             key=pn.strip().upper()
             cad_packages[key].add(obj["footprint"].strip().upper())
             cad_refs[key].append(ref)
     for key,footprints in cad_packages.items():
         if len(footprints)>1:
-            finding("BRD 同料号多封装",key+" 在BRD对应多个封装："+", ".join(sorted(footprints))+"；BOM封装为空时仍需检查",cad_refs[key][0],"fail")
+            finding("BRD 同料号多封装",key+" 在BRD对应多个设计封装名："+", ".join(sorted(footprints))+
+                "；仅为名称复核，不证明同库器件不兼容；BOM封装为空时也不自动判冲突",cad_refs[key][0],"review")
     by_footprint=defaultdict(set)
     for row in bom["rows"]:
-        if not _special(row) and row.get("part_number") and row.get("footprint"):
-            by_footprint[row["footprint"].strip().upper()].add(row["part_number"].strip().upper())
+        if not _special(row) and material_identifier(row.get("part_number")) and row.get("footprint"):
+            by_footprint[row["footprint"].strip().upper()].add(material_identifier(row["part_number"]))
     for footprint, numbers in by_footprint.items():
         if len(numbers)>1:
             finding("同封装多料号复核",footprint+" 对应多个料号；可为正常共用封装，不自动判一码一物失败",status="review")

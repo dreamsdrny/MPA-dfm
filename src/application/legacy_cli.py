@@ -70,7 +70,7 @@ def run_pipeline(
     autofill_path: str = None,
     checker_name: str = "BRD-AI",
     board_type: str = "rigid",
-    copper_um: float = 35.0,
+    copper_um: float = None,
     factory: str = "hongban",
 ) -> dict:
     base_dir = _app_dir()
@@ -296,8 +296,8 @@ Examples:
         help="板类型: rigid(硬板)/flex(软板及软硬结合板)"
     )
     parser.add_argument(
-        "--copper", type=float, default=35.0,
-        help="外层手工成品铜厚 (um), 默认 35；内层线宽/线距使用逐层叠构铜厚"
+        "--copper", type=float, default=None,
+        help="明确外层手工成品铜厚 (um)，未提供为未知；内层使用逐层叠构铜厚"
     )
     parser.add_argument(
         "--output", type=str, default=None,
@@ -634,8 +634,11 @@ Examples:
         if not os.path.exists(args.dfm):
             print(f"[ERROR] 设计参数文件不存在: {args.dfm} (可用 --dfm template 生成模板)")
             sys.exit(1)
+        from src.infrastructure.snapshots import capture_sources, verify_sources
+        design_sources=capture_sources([args.dfm])
         with open(args.dfm, "r", encoding="utf-8-sig") as f:
             design = json.load(f)
+        verify_sources(design_sources)
         # 明确传 --copper 时覆盖 JSON；未传则使用 JSON 中的 copper_um。
         if any(arg == "--copper" or arg.startswith("--copper=") for arg in sys.argv[1:]):
             design["copper_um"] = args.copper
@@ -664,24 +667,18 @@ Examples:
             if coverage.get("missing_items"):
                 print(f"  缺数据未检查: {'、'.join(coverage['missing_items'])}")
         out_dir = args.output or os.path.join(_app_dir(), "output")
-        os.makedirs(out_dir, exist_ok=True)
-        json_out = os.path.join(out_dir, "dfm_analysis.json")
-        with open(json_out, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False, default=str)
-        print(f"  详细报告(JSON): {json_out}")
-
-        from src.dfm_report import generate_dfm_excel, generate_dfm_text
         board_meta = design.get("board_meta", {}) if isinstance(design, dict) else {}
         if isinstance(design.get("board_name"), str):
             board_meta.setdefault("board_name", design.get("board_name"))
-        xlsx_out = generate_dfm_excel(result, os.path.join(out_dir, "dfm_report.xlsx"), board_meta)
-        txt_out = generate_dfm_text(result, os.path.join(out_dir, "dfm_report.txt"), board_meta)
+        from src.application.reports import export_design_reports
+        json_out,xlsx_out,txt_out=export_design_reports(args.dfm,result,out_dir,board_meta,design_sources)
+        print(f"  详细报告(JSON): {json_out}")
         print(f"  DFM报告(Excel): {xlsx_out}")
         print(f"  DFM报告(Text):  {txt_out}")
         risk = result.get("risk", {})
         if risk:
             print(f"  可制造性评分: {risk.get('score')}/100  风险等级: {risk.get('risk_level')}")
-        return
+        return 1 if result["verdict_code"]=="fail" else 2 if result["verdict_code"]=="review" else 0
 
     if args.template_info:
         from src.application.checklist import inspect_template as read_template

@@ -28,6 +28,9 @@ def check_qt(output,context=None):
                 if errors or not predicate():
                     raise ValueError("Qt验收失败："+str(errors))
             checks["five_sections"]=window.pages.count()==5
+            from src.ui.qt_fonts import font_has_readable_glyphs
+            checks['readable_cjk_latin_font']=all(font_has_readable_glyphs(widget.font())
+                for widget in (window,window.title_label,window.run_button,window.parameter_table,window.analysis_indicator))
             checks["table_view"]=isinstance(window.parameter_table,QTableView)
             checks["graphics_view"]=isinstance(window.board.view,QGraphicsView)
             checks["requested_titles"]=window.windowTitle()=="MPA · PCB/SMT工作台" and window.title_label.text()=="MPA PCB 制作分析"

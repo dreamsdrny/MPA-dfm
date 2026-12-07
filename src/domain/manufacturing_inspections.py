@@ -20,7 +20,7 @@ MEASURED_RULES = {
     "panel/max_set": ("max_set", "最大SET尺寸", "mm", "max_pair"),
     "panel/min_set": ("min_set", "最小SET尺寸", "mm", "min_pair"),
     "panel/max_array": ("max_array", "最大阵列尺寸", "mm", "max"),
-    "panel/min_pcs": ("panel_min_pcs", "最小拼板数量", "count", "min"),
+    "panel/min_pcs": ("panel_min_pcs", "最小PCS尺寸", "mm", "min_pair"),
     "panel/set_to_set_min_gap": ("set_to_set_min_gap", "SET间距", "mm", "min"),
     "panel/set_min_tooling_rail": ("set_min_tooling_rail", "SET定位工艺边", "mm", "min"),
     "panel/set_min_waste_rail": ("set_min_waste_rail", "SET废料边", "mm", "min"),
@@ -207,13 +207,14 @@ def _scan_mask_and_silkscreen(available, capability, limits, collector):
                     complete=False, note="独立开窗最小旋转矩形短边；异形/连通开窗窄颈仍需拓扑复核，不证明全局最小宽度", path="solder_mask/min_opening")
         if role in ("silkscreen_top", "silkscreen_bottom"):
             pieces = polygons(film["geometry"])
-            required = _to_mm(capability.get("silkscreen", {}).get("min_clearance"))
+            from src.domain.pcb_rules import silkscreen_capability
+            required = _to_mm(silkscreen_capability(capability,getattr(collector,"silkscreen_method",None)).get("min_clearance"))
             if pieces and required is not None:
                 evidence.append(dict(check_key="silkscreen_clearance", label="丝印独立图形间隙", scope=role,
                     inspected=True, complete=False, source=film["path"], required_data="只检查独立图形，需字符身份才能证明文字间隙"))
                 for i, j in nearby_pairs(pieces, required+TOLERANCE, limits):
                     record("silkscreen_clearance", "Gerber独立丝印图形间隙", film, pieces[i].distance(pieces[j]), required,
-                        point=pieces[i].representative_point(), note="独立丝印图形边缘间隙；不是字符分割或笔画宽度", path="silkscreen/min_clearance")
+                         point=pieces[i].representative_point(), note="独立丝印图形边缘间隙；不是字符分割或笔画宽度", path="silkscreen/min_clearance")
 
 
 def _scan_coverlay(available, capability, total_layers, options, limits, collector):
@@ -350,15 +351,14 @@ def _scan_document_measurements(capability, options, collector):
         if not isinstance(node, dict):
             absent(key, label, "板厂规则不是数值/单位节点，未执行比较")
             continue
+        if path=="panel/max_array" and isinstance(node.get("value"),list):
+            comparison="max_pair"
         if path == "stiffener/pi_alignment_tol":
             method = row.get("process")
             if method not in ("machine", "manual"):
                 absent(key, label, "需明确machine/manual贴合工艺才能选择对准规则")
                 continue
             node = dict(value=node.get(method), unit=node.get("unit"))
-        if path == "panel/min_pcs" and node.get("unit") not in ("count", "pcs"):
-            absent(key, label, "板厂PCS规则单位不是count/pcs，原文件单位异常需确认")
-            continue
         if unit == "capability_unit":
             unit = node.get("unit")
         if row.get("unit") != unit:
@@ -389,8 +389,11 @@ def _scan_document_measurements(capability, options, collector):
             if key == "blind_via_fill_aspect":
                 # Supplier scalar says only "aspect"; existing engine correctly
                 # refuses to guess depth/diameter versus diameter/depth or ≥/≤.
-                absent(key, label, "板厂纵横比定义与比较方向未明确，量测可保存但不能按猜测上限判定")
-                required = None
+                if node.get("definition") != "depth/diameter" or node.get("comparison") != "max":
+                    absent(key, label, "板厂纵横比定义与比较方向未明确，量测可保存但不能按猜测上限判定")
+                    required = None
+                elif row.get("definition") != "depth/diameter":
+                    raise ValueError("盲孔填孔量测需definition:depth/diameter")
             if unit not in ("mm", "ratio") and node.get("unit") not in (unit, "pcs" if unit == "count" else unit):
                 required = None
             # Thickness-dependent glue ratio needs the explicit finished copper.
@@ -411,6 +414,7 @@ def scan_manufacturing_features(available, holes, outline, capability, layers, o
     full-board release decisions remain inspection_state/verdict's concern.
     """
     collector = ManufacturingEvidence(limits, emit)
+    collector.silkscreen_method=options.get("silkscreen_method")
     total_layers = max((row["index"] for row in layers), default=0)
     _scan_drill_features(holes, capability, total_layers, limits, collector)
     _scan_test_pads(available, capability, options, collector)

@@ -3,9 +3,13 @@ import hashlib
 from pathlib import Path
 
 
-def register_geometry(result, root, kind, rows):
+def geometry_identity(root, kind):
     normalized = str(Path(root).resolve()).casefold() if root else ""
-    identity = "source-" + hashlib.sha256((kind + "\0" + normalized).encode()).hexdigest()[:24]
+    return "source-" + hashlib.sha256((kind + "\0" + normalized).encode()).hexdigest()[:24]
+
+
+def register_geometry(result, root, kind, rows):
+    identity = geometry_identity(root, kind)
     registry = result.setdefault("geometry_sources", {})
     registry[identity] = dict(source_id=identity, coordinate_frame_id=identity, path=str(root), kind=kind)
     for row in rows:

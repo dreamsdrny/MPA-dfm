@@ -110,6 +110,29 @@ def capture_template_sources(brd_path):
     return capture_sources([brd_path])
 
 
+def export_design_reports(design_path, result, directory, board_meta=None, sources=()):
+    """Legacy CLI output set with the same exclusive publication as the GUI."""
+    import json
+    from src.infrastructure.snapshots import capture_sources
+    from src.infrastructure.staging import stage_outputs
+    from src.adapters.pcb_report import generate_dfm_excel, generate_dfm_text
+    result,board_meta=copy_request((result,board_meta or {}))
+    sources=list(sources) or capture_sources([design_path])
+    verify_sources(sources)
+    names=("dfm_analysis.json","dfm_report.xlsx","dfm_report.txt")
+    targets=[Path(directory).resolve()/name for name in names]
+    if Path(design_path).resolve() in targets:raise ValueError("报告输出不能覆盖设计输入")
+    if any(path.exists() for path in targets):
+        raise FileExistsError("报告目标已存在，未覆盖；请选择新的输出目录")
+    def generate(folder):
+        paths=[Path(folder)/name for name in names]
+        paths[0].write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2,default=str),encoding="utf-8")
+        generate_dfm_excel(result,str(paths[1]),board_meta)
+        generate_dfm_text(result,str(paths[2]),board_meta)
+        return tuple(map(str,paths))
+    return stage_outputs(directory,generate,lambda:verify_sources(sources))
+
+
 def write_assembly_rule_template(path):
     import json
     from src.infrastructure.publication import publish_files

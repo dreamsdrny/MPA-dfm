@@ -842,7 +842,7 @@ def extract_brd_design(path: str, raw: Optional[bytes] = None, *, include_geomet
     return result
 
 
-def to_design_params(extracted: dict, copper_um: float = 35.0,
+def to_design_params(extracted: dict, copper_um: float = None,
                      board_type: str = "rigid") -> dict:
     """把提取结果转成 dfm_engine.analyze_design() 需要的 design 参数 (长度单位 mm)。
 

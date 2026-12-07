@@ -4,7 +4,7 @@ from math import isfinite
 from shapely.geometry import Point
 from shapely.strtree import STRtree
 
-from src.domain.pcb_rules import _to_mm
+from src.domain.pcb_rules import get_annular_ring_capability
 from src.domain.layout_geometry import (ScanBudgetExceeded, annular_ring, copper_density,
                                  nearby_pairs, polygons, topology_candidates)
 
@@ -181,14 +181,14 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
                 or not hole["alignment_confirmed"]):
             unknown += 1
             continue
-        required = _to_mm(capability.get("drill", {}).get(
-            "annular_ring_mech" if hole["process"] == "mechanical" else "annular_ring_laser"))
-        if required is None:
-            unknown += 1
-            continue
         # Inner non-functional pads can be deliberately removed. Without pad/net
         # attribution only the drill-span endpoint pads are mandatory here.
         for index in (hole["start_layer"], hole["end_layer"]):
+            thickness = next((row.get("copper_um") for row in layers if row["index"] == index), None)
+            required = get_annular_ring_capability(capability, hole["process"], thickness)
+            if required is None:
+                unknown += 1
+                continue
             if index not in copper_by_index:
                 unknown += 1
                 continue
@@ -267,7 +267,19 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
         coverage.append(dict(rule="manufacturing_features", status="incomplete", note=str(exc), required_data="提高预算并重新执行；未完成不放行"))
     if truncated:
         coverage.append(dict(rule="finding_budget", status="incomplete", note="问题报告截断，不能自动放行"))
-    return dict(checks=checks, errors=errors, scan_stats=stats, coverage=coverage,
+    from src.domain.capability_inspection import evaluate_capabilities
+    capability_rows = evaluate_capabilities(capability, inputs=options.get("capability_inputs")) if "capability_inputs" in options else []
+    supplied_paths = {r["capability_path"] for r in options.get("capability_inputs", [])}
+    capability_rows = [r for r in capability_rows if r["capability_path"] in supplied_paths]
+    from src.domain.capability_inspection import guard_reference_measurements
+    guard_reference_measurements(capability,checks,options.get("capability_inputs",[]))
+    guard_reference_measurements(capability,feature["measurements"],options.get("capability_inputs",[]))
+    from src.domain.pcb_rules import silk_failure_status
+    for collection in (checks,feature["measurements"]):
+        for row in collection:
+            if row.get("capability_path")=="silkscreen/min_clearance" and row.get("status")=="fail":
+                row["status"]=silk_failure_status(capability,"min_clearance",options.get("silkscreen_method"),row["measured"],.004)
+    return dict(checks=checks, errors=errors, scan_stats=stats, coverage=coverage, capability_input_rows=capability_rows,
                 copper_density=densities, copper_balance=balance, drill_layers=drill_layers,
                 hole_measurements=process["measurements"], hole_process_rules=process["rules"],
                 manufacturing_measurements=feature["measurements"], inspection_evidence=list(annular_by_scope.values())+feature["evidence"])

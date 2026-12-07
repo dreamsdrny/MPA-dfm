@@ -43,19 +43,18 @@ def native_inventory(payload, brd_path=""):
 
 
 def gerber_inventory(films):
+    from src.domain.feature_ownership import surviving_features
     items, names = [], set()
     for film in films:
         if not film["role"].startswith("copper"):
             continue
-        for obj in film.get("objects", []):
+        normalized=dict(geometry_wkb=film["geometry"].wkb_hex, records=[dict(obj,
+            geometry_wkb=obj["geometry"].wkb_hex,polarity="P" if obj.get("dark") else "N") for obj in film.get("objects",[])])
+        for obj,shape in surviving_features(normalized,lambda r:bool(r.get("net"))):
             net = obj.get("net", "")
             if not net:
                 continue
             names.add(net)
-            # Clear geometry is subtraction, not a positive network witness.
-            shape = obj["geometry"].intersection(film["geometry"]) if obj.get("dark") else None
-            if shape is None or shape.is_empty:
-                continue
             x0, y0, x1, y1 = shape.bounds
             # SHAPE is deliberately not classified as a pin/via/trace.
             items.append(dict(kind="SHAPE", net=net, layer=film["role"],
@@ -67,24 +66,16 @@ def gerber_inventory(films):
 
 
 def odb_inventory(layout):
-    from shapely import from_wkb
+    from src.domain.feature_ownership import surviving_features
     items, names = [], set(layout.get("net_names", []))
     for film in layout.get("films", []):
         if film.get("role") != "copper":
             continue
-        final = from_wkb(film["geometry_wkb"]) if film.get("geometry_wkb") else None
-        for feature in film.get("records", []):
+        for feature,shape in surviving_features(film,lambda r:bool(r.get("net"))):
             net = feature.get("net")
             if not net:
                 continue
             names.add(net)
-            if not feature.get("geometry_wkb") or feature.get("polarity") != "P":
-                continue
-            shape = from_wkb(feature["geometry_wkb"])
-            if final is not None:
-                shape = shape.intersection(final)
-            if shape.is_empty:
-                continue
             x0, y0, x1, y1 = shape.bounds
             items.append(dict(kind="PIN" if feature.get("refdes") else "SHAPE", net=net,
                 layer=film["name"], refdes=feature.get("refdes", ""), pin=feature.get("pin", ""),

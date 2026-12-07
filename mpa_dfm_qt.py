@@ -15,6 +15,13 @@ def main(argv=None):
     parser.add_argument("--check-joint")
     parser.add_argument("--check-bom")
     parser.add_argument("--check-design-rules")
+    parser.add_argument("--check-hongban")
+    parser.add_argument("--check-bom-caf")
+    parser.add_argument("--check-stackup-summary")
+    parser.add_argument("--check-audit15")
+    parser.add_argument("--check-boundary5")
+    parser.add_argument("--analysis-snapshot")
+    parser.add_argument("--reference-gerber")
     parser.add_argument("--bom")
     parser.add_argument("--native-snapshot")
     parser.add_argument("--odb-inventory")
@@ -25,12 +32,14 @@ def main(argv=None):
     app.setApplicationDisplayName("MPA · PCB/SMT工作台")
     from src.bootstrap import prepare_startup
     try:
+        from src.ui.qt_fonts import ensure_ui_font
+        ensure_ui_font()
         context=prepare_startup(license_path=args.license,ui_backend="qt")
     except (OSError,ValueError) as exc:
-        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules:
+        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5:
             from src.application.qt_settings import save_diagnostic
             from pathlib import Path
-            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules)
+            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5)
             output.parent.mkdir(parents=True,exist_ok=True)
             save_diagnostic(output,dict(valid=False,error=str(exc)))
             return 1
@@ -49,6 +58,22 @@ def main(argv=None):
         from src.ui.qt_diagnostic import check_qt
         result=check_qt(args.check_qt,context)
         return 0 if result["valid"] else 1
+    if args.check_audit15:
+        from src.ui.qt_audit15_diagnostic import check_audit15
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_audit15(context)
+        output=Path(args.check_audit15);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
+        return 0 if result['valid'] else 1
+    if args.check_boundary5:
+        from src.application.boundary5_diagnostic import check_boundary5
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_boundary5()
+        output=Path(args.check_boundary5);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
+        return 0 if result['valid'] else 1
     if args.check_joint:
         from src.application.joint_diagnostic import joint_acceptance
         from src.application.qt_settings import save_diagnostic
@@ -64,6 +89,30 @@ def main(argv=None):
         result=check_bom_links(bom_path=args.bom or "",native_snapshot=args.native_snapshot or "",
                                odb_path=args.odb_inventory or "",step=args.step)
         output=Path(args.check_bom);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
+        return 0 if result["valid"] else 1
+    if args.check_stackup_summary:
+        from src.application.stackup_summary_diagnostic import check_stackup_summary
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        output=Path(args.check_stackup_summary);output.parent.mkdir(parents=True,exist_ok=True)
+        result=check_stackup_summary(output_dir=output.parent, analysis_snapshot=args.analysis_snapshot or "", gerber_path=args.reference_gerber or "")
+        save_diagnostic(output,result)
+        return 0 if result["valid"] else 1
+    if args.check_bom_caf:
+        from src.application.bom_caf_diagnostic import check_bom_caf
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        output=Path(args.check_bom_caf);output.parent.mkdir(parents=True,exist_ok=True)
+        result=check_bom_caf(bom_path=args.bom or "", native_snapshot=args.native_snapshot or "", output_dir=output.parent)
+        save_diagnostic(output,result)
+        return 0 if result["valid"] else 1
+    if args.check_hongban:
+        from src.application.hongban_diagnostic import check_hongban
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_hongban()
+        output=Path(args.check_hongban);output.parent.mkdir(parents=True,exist_ok=True)
         save_diagnostic(output,result)
         return 0 if result["valid"] else 1
     if args.check_design_rules:

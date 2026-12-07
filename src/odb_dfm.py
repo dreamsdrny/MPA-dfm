@@ -24,6 +24,7 @@ def analyze_parsed_odb(path,layout,geometry_options=None):
 
 
 def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_path=None, geometry_options=None,parsed_layout=None):
+    from src.domain.feature_ownership import surviving_features
     started = perf_counter()
     before = source_fingerprint(path)
     layout = parsed_layout if parsed_layout is not None else parse_odb(path, step=step)
@@ -35,9 +36,9 @@ def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_p
     native_holes = {}
     for row in layout["films"]:
         if row["role"] == "drill" and row["status"] == "parsed":
-            for feature in row["records"]:
+            for feature,shape in surviving_features(row):
                 if feature.get("connection_id") and feature.get("geometry_wkb") and feature.get("polarity") == "P":
-                    native_holes.setdefault(feature["connection_id"], []).append((row, feature))
+                    native_holes.setdefault(feature["connection_id"], []).append((row, dict(feature,geometry_wkb=shape.wkb_hex)))
     for row in layout["films"]:
         role = row["role"]
         if role == "copper":
@@ -60,12 +61,12 @@ def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_p
         films[role] = film
         if not role.startswith("copper"):
             continue
-        for feature in row["records"]:
+        for feature,shape in surviving_features(row):
             if feature.get("primitive_kind") != "P" or feature.get("polarity") != "P" or not feature.get("geometry_wkb"):
                 continue
             attrs = feature.get("attributes", {})
             obj = dict(id=feature.get("id") or f"{row['name']}:{feature['index']}",
-                       geometry=from_wkb(feature["geometry_wkb"]), layer=role,
+                       geometry=shape, layer=role,
                        net=feature.get("net", ""), refdes=feature.get("refdes", ""),
                        pin=feature.get("pin", ""), source=row["source"],
                        smd=attrs.get(".smd") in (True, "1"), mask_policy="required")
