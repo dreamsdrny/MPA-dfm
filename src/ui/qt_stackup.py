@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt,QRectF
 from PySide6.QtGui import QColor,QPen,QBrush
 from PySide6.QtWidgets import QGraphicsView,QGraphicsScene
+from src.ui.qt_theme import MUTED,BORDER
 
 
 class StackupView(QGraphicsView):
@@ -20,9 +21,9 @@ class StackupView(QGraphicsView):
         for band in model.get("bands",[]):
             thickness=band.get("thickness_um")
             height=max(16,min(100,thickness*.15)) if thickness is not None else 22
-            pen=QPen(QColor("#64748b"))
+            pen=QPen(QColor(MUTED))
             if thickness is None:pen.setStyle(Qt.PenStyle.DashLine)
-            color=QColor(colors.get(band["kind"],"#e2e8f0"))
+            color=QColor(colors.get(band["kind"],BORDER))
             if thickness is None:color.setAlpha(90)
             width=180 if band["kind"]=="stiffener" else 310
             scene.addRect(QRectF(20,y,width,height),pen,QBrush(color))

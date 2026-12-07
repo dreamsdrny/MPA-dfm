@@ -1,6 +1,7 @@
 """Qt virtual tables: no QWidget per cell and no mutations of analysis data."""
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor
+from src.ui.qt_theme import FAIL,WARN,PASS,TEXT
 
 
 class RecordModel(QAbstractTableModel):
@@ -42,7 +43,7 @@ class RecordModel(QAbstractTableModel):
                         "not_applicable":"不适用","conflict":"明确冲突","dnp":"明确DNP一致"}.get(value,str(value))
             return str(value)
         if role==Qt.ItemDataRole.ForegroundRole and key in ("status","verdict","phase"):
-            return QColor({"fail":"#b91c1c","warn_limit":"#b45309","review":"#b45309","pass":"#15803d"}.get(value,"#334155"))
+            return QColor({"fail":FAIL,"warn_limit":WARN,"review":WARN,"pass":PASS}.get(value,TEXT))
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):

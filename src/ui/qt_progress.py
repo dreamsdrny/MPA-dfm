@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt,QTimer,QRectF
 from PySide6.QtGui import QColor,QPainter,QPen
 from PySide6.QtWidgets import QWidget
+from src.ui.qt_theme import SURFACE_ALT,BORDER,TEXT,COMPLETE,RUNNING,RADIUS
 
 
 class AnalysisIndicator(QWidget):
@@ -24,12 +25,12 @@ class AnalysisIndicator(QWidget):
     def paintEvent(self,event):
         painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect=QRectF(self.rect()).adjusted(1,1,-1,-1)
-        painter.setPen(QPen(QColor("#cbd5e1"),1));painter.setBrush(QColor("#e5e7eb"));painter.drawRoundedRect(rect,5,5)
+        painter.setPen(QPen(QColor(BORDER),1));painter.setBrush(QColor(SURFACE_ALT));painter.drawRoundedRect(rect,RADIUS,RADIUS)
         if self.state=="complete":
-            painter.setBrush(QColor("#f59e0b"));painter.setPen(Qt.PenStyle.NoPen);painter.drawRoundedRect(rect,5,5)
+            painter.setBrush(QColor(COMPLETE));painter.setPen(Qt.PenStyle.NoPen);painter.drawRoundedRect(rect,RADIUS,RADIUS)
         if self.state=="running":
-            pen=QPen(QColor("#16a34a"),3);pen.setCapStyle(Qt.PenCapStyle.RoundCap);painter.setPen(pen)
+            pen=QPen(QColor(RUNNING),3);pen.setCapStyle(Qt.PenCapStyle.RoundCap);painter.setPen(pen)
             painter.drawArc(QRectF(12,10,20,20),self.angle*16,260*16)
-        painter.setPen(QColor("#172b4d"))
+        painter.setPen(QColor(TEXT))
         text=painter.fontMetrics().elidedText(self.caption,Qt.TextElideMode.ElideRight,max(0,self.width()-52))
         painter.drawText(rect.adjusted(42,0,-8,0),Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignLeft,text)

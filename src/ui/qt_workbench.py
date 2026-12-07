@@ -12,22 +12,14 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabe
 from src.ui.qt_tables import table,TablePanel
 from src.ui.qt_tasks import QtTasks
 from src.ui.qt_viewer import BoardWidget
+from src.ui.qt_state import WorkbenchState
+from src.ui.qt_controller import WorkbenchController,brd_replacement_candidate
 from src.application.qt_workbench import import_source,analyze_source,smt_profiles,network_view_model
 from src.application.pcb_inputs import DFM_FIELDS,import_stackup
 from src.application.version import BUILD_ID
 
 
-STYLE="""
-QMainWindow,QWidget { background:#f5f7fb;color:#172b4d;font-size:12px; }
-QTableView,QListWidget,QPlainTextEdit,QLineEdit,QComboBox { background:white;alternate-background-color:#f3f6fb;selection-background-color:#dbeafe;selection-color:#172b4d;border:1px solid #d8e0ed; }
-QPushButton { background:white;border:1px solid #d8e0ed;border-radius:4px;padding:8px 15px; }
-QPushButton:hover { background:#eaf1ff; } QPushButton:disabled { color:#94a3b8;background:#eef2f7; }
-QPushButton[primary="true"] { background:#2563eb;color:white;border-color:#2563eb; }
-QHeaderView::section { background:#edf2fa;padding:7px;border:0px; }
-QTabBar::tab { padding:9px 18px;background:#e9eef7; } QTabBar::tab:selected { background:white;color:#2563eb; }
-QPushButton[section="true"]:checked { background:#e4edff;color:#1d4ed8;border-color:#a5bff5;font-weight:600; }
-QLabel[metric="true"] { background:white;border:1px solid #d8e0ed;border-radius:5px;padding:10px;font-size:13px; }
-"""
+from src.ui.qt_theme import QSS as STYLE
 
 
 class CheckListWidget(QListWidget):
@@ -232,26 +224,74 @@ class NetworkDialog(QDialog):
 
 
 class QtWorkbench(QMainWindow):
+    # Legacy attribute names stay available as delegating properties so every
+    # caller and test keeps working; the controller is the only state writer.
+    @property
+    def imported(self):return self.state.primary
+    @imported.setter
+    def imported(self,value):self.state.primary=value
+    @property
+    def supplements(self):return self.state.supplements
+    @supplements.setter
+    def supplements(self,value):self.state.supplements=list(value or [])
+    @property
+    def bom(self):return self.state.bom
+    @bom.setter
+    def bom(self,value):self.state.bom=value
+    @property
+    def stackup(self):return self.state.stackup
+    @stackup.setter
+    def stackup(self,value):self.state.stackup=value
+    @property
+    def options(self):return self.state.options
+    @options.setter
+    def options(self,value):self.state.options=value or {}
+    @property
+    def brd_settings(self):return self.state.brd_settings
+    @brd_settings.setter
+    def brd_settings(self,value):self.state.brd_settings=value or dict(editor_path="",odb_exporter="")
+    @property
+    def result(self):return self.state.result
+    @result.setter
+    def result(self,value):self.state.result=value
+    @property
+    def smt_result(self):return self.state.smt_result
+    @smt_result.setter
+    def smt_result(self,value):self.state.smt_result=value
+    @property
+    def smt_design(self):return self.state.smt_design
+    @smt_design.setter
+    def smt_design(self,value):self.state.smt_design=value or {}
+    @property
+    def model(self):return self.state.model
+    @model.setter
+    def model(self,value):self.state.model=value
+    @property
+    def view_models(self):return self.state.view_models
+    @view_models.setter
+    def view_models(self,value):self.state.view_models=list(value or [])
+    @property
+    def batch_mode(self):return self.state.batch_mode
+    @batch_mode.setter
+    def batch_mode(self,value):self.state.batch_mode=bool(value)
+    @property
+    def revision(self):return self.state.revision
+    @revision.setter
+    def revision(self,value):self.state.revision=value
+    @property
+    def source_generation(self):return self.state.import_generation
+    @source_generation.setter
+    def source_generation(self,value):self.state.import_generation=value
+
     def __init__(self,context=None,parent=None):
         from src.ui.qt_fonts import ensure_ui_font
         ensure_ui_font()
         super().__init__(parent)
         self.context=context
-        self.imported=None
-        self.bom=None
-        self.result=None
-        self.smt_result=None
-        self.smt_design={}
-        self.model=None
-        self.revision=0
+        self.state=WorkbenchState()
+        self.controller=WorkbenchController(self.state)
         self.analysis_revision=None
-        self.source_generation=0
         self.license_valid=True
-        self.stackup=None
-        self.options={}
-        self.brd_settings=dict(editor_path="",odb_exporter="")
-        self.supplements=[];self.view_models=[]
-        self.batch_mode=False
         self.network_windows=[]
         self.close_requested=False
         self.setWindowTitle("MPA · PCB/SMT工作台")
@@ -480,7 +520,8 @@ class QtWorkbench(QMainWindow):
 
     def clear_supplements(self):
         if self.tasks.pending or self.close_requested:return
-        self.supplements=[];self.supplement_label.setText("补充资料已清除；主来源保留，可仅ODB++或仅BRD执行PCB检查。")
+        self.controller.clear_supplements()
+        self.supplement_label.setText("补充资料已清除；主来源保留，可仅ODB++或仅BRD执行PCB检查。")
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
         self.invalidate()
 
@@ -542,7 +583,7 @@ class QtWorkbench(QMainWindow):
         if not dialog.exec() or generation!=self.source_generation or self.tasks.pending or self.close_requested or not self._check_license():return
         settings={key:text.text().strip() for key,text in fields.items()}
         if settings!=self.brd_settings:
-            self.brd_settings=settings;self.invalidate()
+            self.controller.set_brd_settings(settings);self.invalidate()
             self.statusBar().showMessage("BRD分析设置已更新；仅在点击执行分析后使用")
 
     def _notices_text(self):
@@ -576,11 +617,8 @@ class QtWorkbench(QMainWindow):
                                       for _,key,label,_ in DFM_FIELDS])
 
     def invalidate(self,*_args):
-        self.revision+=1
-        self.result=self.smt_result=None
-        self.smt_design={}
-        self.model=None
-        self.view_models=[]
+        # Controller owns the state mutation; this method only re-renders.
+        self.controller.invalidate_result()
         if hasattr(self,"view_source"):self.view_source.clear()
         if hasattr(self,"analysis_indicator"):self.analysis_indicator.set_state("idle")
         if self.imported and hasattr(self,"source_label"):
@@ -679,17 +717,17 @@ class QtWorkbench(QMainWindow):
 
     def load_gerber_set(self,paths):
         if self.tasks.pending or self.close_requested or not self._check_license():return
-        self.batch_mode=False
         from src.application.pcb_materials import import_gerber_set
         if paths:self.output.setText(str(Path(paths[0]).resolve().parent))
-        self.imported=None;self.supplements=[];self.stackup=None;self.options={};self.bom=None
+        self.controller.reset_source_set()
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
         self.stack_model.replace([]);self.material_model.replace([])
-        self.bom_model.replace([]);self.source_generation+=1;generation=self.source_generation;self.invalidate()
+        self.bom_model.replace([]);generation=self.state.import_generation;self.invalidate()
         self.source_label.setText("正在读取明确选择的Gerber文件集；不自动加入相邻目录文件")
         def done(record):
-            if generation!=self.source_generation:return
-            self.imported=record;self.source_label.setText(f"GERBER：已选择{len(paths)}个文件；尚未执行，可继续导入BOM/IPC/坐标")
+            if self.controller.import_stale(generation):return
+            self.controller.commit_primary(record)
+            self.source_label.setText(f"GERBER：已选择{len(paths)}个文件；尚未执行，可继续导入BOM/IPC/坐标")
             self.batch_mode=True
             self.input_model.replace([dict(kind="GERBER",role="主来源",path="\n".join(paths),status="已导入，待分析")])
         self.tasks.submit("import",lambda _:import_gerber_set(paths),done,self._error)
@@ -697,50 +735,42 @@ class QtWorkbench(QMainWindow):
     def load_source(self,path,kind,step=None):
         if self.tasks.pending or self.close_requested or not self._check_license():
             return
-        self.batch_mode=False
         source_path=Path(path).resolve()
         # A new primary input resets the default; subsequent manual selection
         # remains possible. Directory inputs use a sibling, never write into job.
         self.output.setText(str(source_path.parent))
-        previous=self.imported
-        self.imported=None
+        self.controller.reset_source_set()
+        generation=self.state.import_generation
+        self.bom_model.replace([])
         self.source_label.setText("正在读取："+str(path)+"；尚未确认本轮资料")
-        self.source_generation+=1
-        generation=self.source_generation
-        if previous is not None:
-            self.bom=None
-            self.bom_model.replace([])
-        self.stackup=None
         self.supplements=[];self.supplement_label.setText("新主来源已选择；请重新导入该版IPC/坐标或其他制造补充资料。")
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
-        self.options={}
         self.stack_model.replace([])
         self.material_model.replace([])
         self.invalidate()
         def done(payload):
-            if generation!=self.source_generation:
+            if self.controller.import_stale(generation):
                 return
             if payload.get("status")=="needs_step":
                 selected,ok=QInputDialog.getItem(self,"选择Step","不混合不同Step",payload["steps"],0,False)
-                if generation!=self.source_generation or self.close_requested or not self._check_license():return
+                if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
                 if ok and "import" not in self.tasks.pending:
                     self.tasks.submit("import",lambda progress:import_source(path,kind,selected),done,failed)
                 else:self.source_label.setText("未选择Step；资料尚未导入")
                 return
-            self.imported=payload
+            self.controller.commit_primary(payload)
             self.source_label.setText(f"{kind.upper()}：{payload['source']}\n已导入；尚未执行完整分析。BOM可继续导入。")
             self.statusBar().showMessage("资料已读取；点击执行分析")
             self._availability()
         def failed(error):
-            if generation!=self.source_generation:return
+            if self.controller.import_stale(generation):return
             self.source_label.setText("资料导入未完成："+str(error));self._error(str(error))
         self.tasks.submit("import",lambda progress:import_source(path,kind,step),done,failed)
 
     def new_source_set(self):
         if self.tasks.pending or self.close_requested:return
         if QMessageBox.question(self,"新建资料集","清空当前导入及分析结果？不会删除原始文件。")!=QMessageBox.StandardButton.Yes:return
-        self.imported=None;self.supplements=[];self.bom=None;self.stackup=None;self.options={};self.batch_mode=False
-        self.source_generation+=1;self.invalidate()
+        self.controller.reset_source_set()
         self.input_model.replace([]);self.bom_model.replace([]);self.stack_model.replace([]);self.material_model.replace([])
         self.source_label.setText("新资料集：请选择同一产品的BRD / Gerber / ODB++及补充资料")
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
@@ -750,12 +780,34 @@ class QtWorkbench(QMainWindow):
         from src.application.pcb_import_plan import plan_inputs,import_plan
         existing=deepcopy(([self.imported] if self.imported else [])+self.supplements)
         previous_primary=deepcopy(self.imported)
-        self.source_generation+=1;generation=self.source_generation;self.invalidate()
+        # Two different BRDs never merge silently (plan_inputs rejects the
+        # batch). Offer an explicit replacement that clears the former source
+        # set and all results; declining keeps the current board untouched.
+        replacement=brd_replacement_candidate(previous_primary,paths)
+        if replacement is not None:
+            replace=QMessageBox.question(self,"替换当前BRD",
+                "当前资料集主来源是BRD：\n"+str(previous_primary["source"])+
+                "\n\n本次选择的是另一块BRD：\n"+str(Path(replacement).resolve())+
+                "\n\n同一资料集不能合并多个BRD/版本。选择“Yes/是”将清空当前来源、"
+                "补充资料、BOM与全部分析结果，改为导入新BRD。",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if replace!=QMessageBox.StandardButton.Yes:
+                self.source_label.setText("已取消导入新BRD；当前资料集与结果保持原BRD不变。")
+                return
+            self.controller.reset_source_set()
+            self.input_model.replace([]);self.bom_model.replace([])
+            self.stack_model.replace([]);self.material_model.replace([])
+            self.supplement_button.setText("补充制造 / IPC / 坐标…")
+            self.source_label.setText("已确认替换BRD：旧资料集与结果已清空；正在读取新主来源…")
+            existing=[];previous_primary=None
+        generation=self.controller.begin_import()
+        self.invalidate()
         def failed(error):
-            if generation!=self.source_generation:return
+            if self.controller.import_stale(generation):return
             self.source_label.setText("本批导入未提交；原资料集保留，分析结果已作废："+str(error));self._error(str(error))
         def prepared(plan):
-            if generation!=self.source_generation or self.close_requested or not self._check_license():return
+            if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
             if not plan["entries"]:
                 self.statusBar().showMessage("所选来源已导入，不重复添加");return
             lines=[e["kind"].upper()+"："+e["source"]+(f"（{len(e['paths'])}个明确文件）" if e.get("selected_set") else "") for e in plan["entries"]]
@@ -766,19 +818,19 @@ class QtWorkbench(QMainWindow):
             buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
             buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
             if not dialog.exec():return
-            if generation!=self.source_generation or self.close_requested or not self._check_license():return
+            if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
             steps={}
             def imported(batch):
-                if generation!=self.source_generation or self.close_requested or not self._check_license():return
+                if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
                 if batch["status"]=="needs_step":
                     for entry in batch["pending"]:
                         selected,ok=QInputDialog.getItem(self,"选择资料Step",entry["source"]+"；各Step不可混合",entry["steps"],0,False)
                         if not ok:return
                         steps[entry["key"]]=selected
-                    if generation!=self.source_generation or self.close_requested:return
+                    if self.controller.import_stale(generation) or self.close_requested:return
                     self.tasks.submit("import-set",lambda _:import_plan(plan,steps,batch["prepared"]),imported,failed)
                     return
-                self.imported=batch["primary"];self.supplements=batch["supplements"];self.bom=batch["bom"];self.batch_mode=True
+                self.controller.commit_batch(batch)
                 if not previous_primary:
                     original=(self.imported.get("selected_paths") or [self.imported["source"]])[0]
                     self.output.setText(str(Path(original).resolve().parent))
@@ -813,7 +865,7 @@ class QtWorkbench(QMainWindow):
             # A board import may finish while BOM loads; a new source import is
             # blocked until this task completes, so no source switch is possible.
             if generation!=self.source_generation or self.close_requested:return
-            self.bom=dict(bom,path=path)
+            self.controller.set_bom(dict(bom,path=path))
             self.invalidate()
             self.bom_model.replace(bom["rows"])
             self.statusBar().showMessage(f"BOM已读取 {len(bom['rows'])} 位号；按当前BRD或制造step分别核对，不伪称BRD身份")
@@ -828,7 +880,7 @@ class QtWorkbench(QMainWindow):
         if self.tasks.pending or self.close_requested or not self._check_license():return
         count=(self.imported or {}).get("data",{}).get("layer_count","")
         def done(payload):
-            self.stackup=payload
+            self.controller.set_stackup(payload)
             self.invalidate()
             self.stack_model.replace(payload["rows"])
             self.material_model.replace(payload["material_stackup"])
@@ -844,7 +896,7 @@ class QtWorkbench(QMainWindow):
         if path and not self.tasks.pending and not self.close_requested and self._check_license():
             from src.application.qt_settings import read_options
             def done(options):
-                self.options=options;self.invalidate()
+                self.controller.set_options(options);self.invalidate()
             self.tasks.submit("options",lambda progress:read_options(path),done,self._error)
 
     def save_joint_contract(self):
@@ -897,6 +949,7 @@ class QtWorkbench(QMainWindow):
             self._error(str(exc));return
         self.invalidate();revision=self.revision
         self.analysis_revision=revision
+        self.controller.mark_analyzing()
         self.analysis_indicator.set_state("running","正在准备分析；绿色旋转表示任务运行，不代表通过")
         self.source_label.setText(f"{self.imported['kind'].upper()}：{self.imported['source']}\n正在分析当前资料；结果完成前不显示旧结论。")
         self.execution_log.clear()
@@ -942,11 +995,7 @@ class QtWorkbench(QMainWindow):
     def accept_payload(self,payload):
         if not isinstance(payload,dict) or not (payload.get("result") or payload.get("smt")):
             raise ValueError("分析没有返回有效PCB或SMT结果")
-        self.result=payload.get("result")
-        self.smt_result=payload.get("smt")
-        self.smt_design=payload.get("smt_design",{})
-        self.model=payload.get("model")
-        self.view_models=payload.get("models") or ([dict(label="当前分析来源",model=self.model)] if self.model else [])
+        self.controller.accept_payload(payload)
         self.view_source.blockSignals(True);self.view_source.clear()
         self.view_source.addItems([row["label"] for row in self.view_models]);self.view_source.blockSignals(False)
         if self.imported:

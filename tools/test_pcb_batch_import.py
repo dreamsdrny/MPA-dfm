@@ -428,3 +428,47 @@ def test_incremental_loose_films_preserve_confirmed_stackup_and_options(app,tmp_
         assert w.stackup==dict(synthetic=True) and 'scan_limits' in w.options
         assert len(w.imported['selected_paths'])==2
     finally:w.close();app.processEvents()
+
+
+def _brd_record(path):
+    return dict(kind='brd',source=str(path),data={},sources=capture_sources([path]))
+
+
+def test_qt_second_brd_confirmed_replacement_swaps_board_and_clears_state(app,tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from src.ui.qt_workbench import QtWorkbench
+    from src.application.qt_workbench import import_source as real_import
+    from tools.test_qt_workbench_units import FakeTasks
+    first=tmp_path/'first.brd';first.write_bytes(b'synthetic-first')
+    second=tmp_path/'second.brd';second.write_bytes(b'synthetic-second')
+    w=QtWorkbench();w.tasks=FakeTasks();w.imported=_brd_record(first);w.batch_mode=True
+    w.bom=dict(path=str(tmp_path/'bom.csv'),rows=[])
+    w.supplements=[dict(kind='coordinates',source='x',data={},sources=[])]
+    w.result=dict(stale=True)
+    def run(path,kind,step=None):
+        if kind=='brd':return _brd_record(second)
+        return real_import(path,kind,step)
+    try:
+        with patch('src.ui.qt_workbench.QDialog.exec',return_value=1),\
+             patch('src.ui.qt_workbench.QMessageBox.question',return_value=QMessageBox.StandardButton.Yes) as asked,\
+             patch('src.application.qt_workbench.import_source',side_effect=run):
+            w.load_source_set([str(second)])
+        assert asked.call_count==1 and 'BRD' in asked.call_args[0][1]
+        assert w.imported['source']==str(second)
+        assert w.supplements==[] and w.bom is None and w.result is None
+    finally:w.close();app.processEvents()
+
+
+def test_qt_second_brd_declined_keeps_current_board_without_tasks(app,tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from src.ui.qt_workbench import QtWorkbench
+    from tools.test_qt_workbench_units import FakeTasks
+    first=tmp_path/'first.brd';first.write_bytes(b'synthetic-first')
+    second=tmp_path/'second.brd';second.write_bytes(b'synthetic-second')
+    w=QtWorkbench();w.tasks=FakeTasks();w.imported=_brd_record(first)
+    try:
+        with patch('src.ui.qt_workbench.QMessageBox.question',return_value=QMessageBox.StandardButton.No):
+            w.load_source_set([str(second)])
+        assert w.imported['source']==str(first)
+        assert w.tasks.calls==[]
+    finally:w.close();app.processEvents()
