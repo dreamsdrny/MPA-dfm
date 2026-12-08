@@ -99,19 +99,7 @@ def _analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=Non
             deep=analyze_deep_source(deep_import,DeepRequest(path,kind,factory=settings["factory"],
                 board_type=settings["board_type"],level=settings["level"],design=deep_design,
                 options=geometry_options),progress)
-            # Preserve primary PCB/BOM result rather than replacing with an
-            # independent manufacturing run. Additional scope is explicit.
-            result["layer_measurements"]=deep["result"]["layer_measurements"]
-            result["connectivity"]=deep["result"]["connectivity"]
-            result["deep_manufacturing_result"]=deep["result"]
-            result["input_fingerprints"].extend(deep["result"]["input_fingerprints"])
-            result["items"].extend(deepcopy([r for r in deep["result"]["items"] if r.get("category")=="深度制造检查"]))
-            result["problem_locations"].extend(deepcopy([r for r in deep["result"].get("problem_locations",[])
-                if r.get("field") in ("layer_neck_width","layer_min_line_width","layer_min_spacing","net_open","net_short")]))
-            result.setdefault("geometry_sources",{}).update(deep["result"].get("geometry_sources",{}))
-            result.setdefault("report_geometry_sources",{}).update(deep["result"].get("report_geometry_sources",{}))
-            result["net_inventory"]=deep["result"]["net_inventory"]
-            result.setdefault("observed_measurements",[]).extend(deepcopy(deep["result"].get("observed_measurements",[])))
+            attach_brd_deep_result(result,deep["result"])
             from src.application.parameter_snapshot import attach_parameter_snapshot
             attach_parameter_snapshot(result,result.get("analyzed_design",{}))
             payload["model"]=deep["model"]
@@ -163,6 +151,32 @@ def _analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=Non
     from src.application.pcb_materials import attach_materials
     payload=attach_materials(payload,imported,settings,bom_path,progress=progress)
     return payload
+
+
+def attach_brd_deep_result(result, deep):
+    """Attach only additional deep checks, retaining native/BOM and exact owners.
+
+    Independent manufacturing scan issues already checked by the BRD pipeline
+    are not copied again. Deep issue member IDs select their actual positions.
+    """
+    for key in ("layer_measurements","connectivity","net_inventory"):
+        result[key]=deepcopy(deep[key])
+    result["deep_manufacturing_result"]=deepcopy(deep)
+    result.setdefault("input_fingerprints",[]).extend(deepcopy(deep["input_fingerprints"]))
+    result.setdefault("items",[]).extend(deepcopy([r for r in deep["items"] if r.get("category")=="深度制造检查"]))
+    issues=[r for r in deep.get("issues",[]) if r.get("category")=="深度制造检查"]
+    result.setdefault("issues",[]).extend(deepcopy(issues))
+    member_ids={ident for r in issues for ident in r.get("member_ids",[])}
+    result.setdefault("problem_locations",[]).extend(deepcopy([r for r in deep.get("problem_locations",[])
+        if r.get("field") in ("layer_neck_width","layer_min_line_width","layer_min_spacing","net_open","net_short")
+        or r.get("finding_id") in member_ids]))
+    for key in ("geometry_sources","report_geometry_sources"):
+        result.setdefault(key,{}).update(deepcopy(deep.get(key,{})))
+    result.setdefault("observed_measurements",[]).extend(deepcopy(deep.get("observed_measurements",[])))
+    result["issue_summary"]={severity:sum(r.get("severity")==severity for r in result["issues"])
+                             for severity in ("高","中")}
+    result["issue_summary"]["总计"]=len(result["issues"])
+    return result
 
 
 def smt_profiles(factory="lijing"):

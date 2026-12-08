@@ -43,12 +43,20 @@ def check_qt(output,context=None):
             window.load_source(str(path),"ipc2581")
             wait(lambda:not window.tasks.pending)
             checks["real_ipc_import_no_auto_run"]=bool(window.imported and not window.result)
+            from src.ui.qt_state import Phase
+            checks["import_phase_committed"]=window.state.phase is Phase.IMPORTED
             checks["manufacturing_source_no_brd_tool_required"]=not window.brd_settings_button.isEnabled()
             window.run_analysis();wait(lambda:not window.tasks.pending)
             checks["layer_widths_located"]=window.width_model.rowCount()==2 and bool(window.result["layer_measurements"][0]["min_declared_width"])
             checks["network_open_candidate"]=any(r["check_key"]=="net_open" for r in window.result["connectivity"]["findings"])
+            from src.application.priority5_diagnostic import check_priority5
+            checks.update(check_priority5(window.result))
+            expected=context.config if context else None
+            checks["p2_workbench_startup_task_limits"]=(window.tasks.pool.maxThreadCount()==(expected.max_workers if expected else 4)
+                and window.tasks.max_pending==(expected.max_pending if expected else 16))
             checks["not_fabricated_full_release"]=window.result["releasable"] is False
             checks["orange_completion_indicator"]=window.analysis_indicator.state=="complete"
+            checks["analysis_phase_committed"]=window.state.phase is Phase.ANALYZED
             window.pages.setCurrentIndex(0);app.processEvents()
             window.grab().save(str(output.with_name("qt_sources.png")))
             scene=window.board.view.scene()
@@ -77,6 +85,22 @@ def check_qt(output,context=None):
             wait(lambda:not window.tasks.pending)
             checks["network_window"]=bool(window.network_windows)
             network=window.network_windows[0]
+            checks["p2_network_startup_task_limits"]=(network.tasks.pool.maxThreadCount()==(expected.max_workers if expected else 4)
+                and network.tasks.max_pending==(expected.max_pending if expected else 16))
+            from src.ui.qt_workbench import NetworkDialog
+            from types import SimpleNamespace
+            # Use an actual QWidget parent/context; no tasks or business parsing
+            # execute under this synthetic resource-only probe.
+            from PySide6.QtWidgets import QWidget
+            limit_host=QWidget()
+            limit_host.context=SimpleNamespace(config=SimpleNamespace(max_workers=1,max_pending=2),
+                deployment=dict(license=dict(expires="2099-01-01")))
+            limit_probe=NetworkDialog(dict(nets=[]),limit_host)
+            try:
+                checks["p2_custom_one_thread_two_pending"]=(limit_probe.tasks.pool.maxThreadCount()==1
+                    and limit_probe.tasks.max_pending==2)
+            finally:
+                limit_probe.close();limit_host.close()
             wait(lambda:not network.tasks.pending)
             checks["network_background_geometry"]=bool(network.board.view.model and network.board.view.model.get("layers"))
             network.grab().save(str(output.with_name("qt_network.png")))
@@ -165,6 +189,17 @@ def check_qt(output,context=None):
             checks["output_follows_primary_source"]=Path(window.output.text())==Path(job).resolve().parent
             from src.application.delivery_diagnostic import check_delivery_features
             checks.update(check_delivery_features(output.parent))
+            from src.application.design_rules_diagnostic import check_rule_value_validation
+            checks.update(check_rule_value_validation())
+            window.invalidate()
+            checks["invalidated_result_phase_restored"]=(window.state.phase is Phase.IMPORTED
+                and window.result is None and window.check_model.rowCount()==0)
+            generation=window.controller.begin_import()
+            window.controller.finish_import(generation)
+            checks["aborted_import_phase_restored"]=window.state.phase is Phase.IMPORTED
+            window.controller.mark_analyzing()
+            window.controller.finish_analysis(window.revision)
+            checks["failed_analysis_phase_restored"]=window.state.phase is Phase.IMPORTED
         checks["no_gui_errors"]=not errors and not window.tasks.callback_errors
         result=dict(valid=all(checks.values()),checks=checks,synthetic_data=True,customer_board_tested=False,
             native_cad_executed=False,continuous_medial_axis_complete=False,full_ipc2581_schema_supported=False,

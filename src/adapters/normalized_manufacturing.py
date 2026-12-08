@@ -16,6 +16,10 @@ from src.domain.feature_ownership import surviving_features
 
 def scan_normalized_layout(layout, design, capability, options=None):
     options=deepcopy(options or {})
+    from src.adapters.design_configuration import design_rules
+    from src.infrastructure.snapshots import verify_sources
+    design_bundle=design_rules(options.get("design_rules"))
+    rule_sources=[dict(path=design_bundle[1],sha256=design_bundle[3],type="file")]
     layers=copper_layers(design,design.get("copper_um"))
     limits=ScanLimits(**options.get("scan_limits",{}))
     films, copper_checks, mask_checks, drill_records, extra = [], [], [], [], []
@@ -153,10 +157,9 @@ def scan_normalized_layout(layout, design, capability, options=None):
         raise ValueError("焊盘策略未命中原始引脚身份；不按最近坐标猜匹配")
     options.setdefault("pad_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,pads=pads))
     options.setdefault("trace_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,traces=traces))
-    from src.adapters.design_configuration import design_rules
     result=scan_layout_checks(str(Path(layout["source_path"]).parent),films,set(),copper_checks,mask_checks,outline,
         capability,layers,options,limits,drills=drills,object_rule_bundle=object_rules(options.get("object_rules")),
-        design_rule_bundle=design_rules(options.get("design_rules")))
+        design_rule_bundle=design_bundle)
     available={f["role"]:f for f in films}
     for film in films:
         if not film["role"].startswith("silkscreen"):
@@ -188,7 +191,8 @@ def scan_normalized_layout(layout, design, capability, options=None):
                         measured=distance,capability=required,status="fail" if distance<required-.004 else "warn_limit",
                         x_mm=p.x,y_mm=p.y,layer=film["role"],source=film["path"],note="同源实际丝印轮廓距离",unit="mm",brd_alignment=False))
     result["checks"].extend(extra)
-    return dict(result,films=films,copper_layer_checks=copper_checks,mask_bridge_checks=mask_checks,
+    verify_sources(rule_sources)
+    return dict(result,input_fingerprints=rule_sources,films=films,copper_layer_checks=copper_checks,mask_bridge_checks=mask_checks,
                 geometry_coverage=result["coverage"],
                 parsed_layers=[dict(path=f["path"],role=f["role"],objects=0) for f in films],folder=layout["source_path"],
                 source_label="IPC-2581" if layout.get("format")=="ipc2581" else "ODB++",copper_um=design.get("copper_um"),

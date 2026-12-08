@@ -97,6 +97,8 @@ def check_connectivity(films, terminals=(), barrels=(), logical_nets=None, *, de
                 if barrel.get("plated") is None:
                     gaps.append("孔镀覆未知："+str(barrel.get("id")))
                 continue
+            if barrel.get("missing_span_layers",0):
+                gaps.append("镀孔跨度缺少铜层图形："+str(barrel.get("id")))
             if len(layers)<2 or any(layer not in trees for layer in layers):
                 gaps.append("镀孔缺完整跨度铜层："+str(barrel.get("id")))
                 continue

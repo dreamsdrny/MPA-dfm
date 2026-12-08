@@ -6,7 +6,8 @@ def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
     # Old diagnostic flags remain explicit compatibility routes. Normal startup
     # never imports Tk or loads the legacy UI.
-    if "--legacy-tk" in argv or any(arg.startswith("--check-") and arg!="--check-qt" for arg in argv):
+    from mpa_dfm_qt import QT_DIAGNOSTICS
+    if "--legacy-tk" in argv or any(arg.startswith("--check-") and arg.split("=",1)[0] not in QT_DIAGNOSTICS for arg in argv):
         from evan_dfm import main as legacy
         return legacy([arg for arg in argv if arg!="--legacy-tk"])
     from mpa_dfm_qt import main as qt_main

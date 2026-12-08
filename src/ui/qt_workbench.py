@@ -114,7 +114,8 @@ class NetworkDialog(QDialog):
         self.resize(1180,760)
         self.inventory=inventory
         context=getattr(parent,"context",None)
-        self.tasks=QtTasks(self,context.deployment["license"]["expires"] if context else None)
+        limits=dict(max_workers=context.config.max_workers,max_pending=context.config.max_pending) if context else {}
+        self.tasks=QtTasks(self,context.deployment["license"]["expires"] if context else None,**limits)
         self.selection_revision=0
         self.close_waiting=False
         self._next_view=None
@@ -316,7 +317,8 @@ class QtWorkbench(QMainWindow):
         resource=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[2]))
         self.setWindowIcon(QIcon(str(resource/"eq.ico")))
         expires=context.deployment["license"]["expires"] if context else None
-        self.tasks=QtTasks(self,expires)
+        limits=dict(max_workers=context.config.max_workers,max_pending=context.config.max_pending) if context else {}
+        self.tasks=QtTasks(self,expires,**limits)
         self.tasks.changed.connect(self._availability)
         self.tasks.progress.connect(self._progress)
         host=QWidget();self.setCentralWidget(host);outer=QVBoxLayout(host)
@@ -722,7 +724,7 @@ class QtWorkbench(QMainWindow):
         self.controller.reset_source_set()
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
         self.stack_model.replace([]);self.material_model.replace([])
-        self.bom_model.replace([]);generation=self.state.import_generation;self.invalidate()
+        self.bom_model.replace([]);generation=self.controller.begin_import();self.invalidate()
         self.source_label.setText("正在读取明确选择的Gerber文件集；不自动加入相邻目录文件")
         def done(record):
             if self.controller.import_stale(generation):return
@@ -730,7 +732,10 @@ class QtWorkbench(QMainWindow):
             self.source_label.setText(f"GERBER：已选择{len(paths)}个文件；尚未执行，可继续导入BOM/IPC/坐标")
             self.batch_mode=True
             self.input_model.replace([dict(kind="GERBER",role="主来源",path="\n".join(paths),status="已导入，待分析")])
-        self.tasks.submit("import",lambda _:import_gerber_set(paths),done,self._error)
+        def failed(error):
+            if not self.controller.finish_import(generation):return
+            self.source_label.setText("资料导入未完成："+str(error));self._error(str(error))
+        self.tasks.submit("import",lambda _:import_gerber_set(paths),done,failed)
 
     def load_source(self,path,kind,step=None):
         if self.tasks.pending or self.close_requested or not self._check_license():
@@ -740,7 +745,7 @@ class QtWorkbench(QMainWindow):
         # remains possible. Directory inputs use a sibling, never write into job.
         self.output.setText(str(source_path.parent))
         self.controller.reset_source_set()
-        generation=self.state.import_generation
+        generation=self.controller.begin_import()
         self.bom_model.replace([])
         self.source_label.setText("正在读取："+str(path)+"；尚未确认本轮资料")
         self.supplements=[];self.supplement_label.setText("新主来源已选择；请重新导入该版IPC/坐标或其他制造补充资料。")
@@ -756,14 +761,16 @@ class QtWorkbench(QMainWindow):
                 if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
                 if ok and "import" not in self.tasks.pending:
                     self.tasks.submit("import",lambda progress:import_source(path,kind,selected),done,failed)
-                else:self.source_label.setText("未选择Step；资料尚未导入")
+                else:
+                    self.controller.finish_import(generation)
+                    self.source_label.setText("未选择Step；资料尚未导入")
                 return
             self.controller.commit_primary(payload)
             self.source_label.setText(f"{kind.upper()}：{payload['source']}\n已导入；尚未执行完整分析。BOM可继续导入。")
             self.statusBar().showMessage("资料已读取；点击执行分析")
             self._availability()
         def failed(error):
-            if self.controller.import_stale(generation):return
+            if not self.controller.finish_import(generation):return
             self.source_label.setText("资料导入未完成："+str(error));self._error(str(error))
         self.tasks.submit("import",lambda progress:import_source(path,kind,step),done,failed)
 
@@ -771,6 +778,7 @@ class QtWorkbench(QMainWindow):
         if self.tasks.pending or self.close_requested:return
         if QMessageBox.question(self,"新建资料集","清空当前导入及分析结果？不会删除原始文件。")!=QMessageBox.StandardButton.Yes:return
         self.controller.reset_source_set()
+        self.invalidate()
         self.input_model.replace([]);self.bom_model.replace([]);self.stack_model.replace([]);self.material_model.replace([])
         self.source_label.setText("新资料集：请选择同一产品的BRD / Gerber / ODB++及补充资料")
         self.supplement_button.setText("补充制造 / IPC / 坐标…")
@@ -804,11 +812,12 @@ class QtWorkbench(QMainWindow):
         generation=self.controller.begin_import()
         self.invalidate()
         def failed(error):
-            if self.controller.import_stale(generation):return
+            if not self.controller.finish_import(generation):return
             self.source_label.setText("本批导入未提交；原资料集保留，分析结果已作废："+str(error));self._error(str(error))
         def prepared(plan):
             if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
             if not plan["entries"]:
+                self.controller.finish_import(generation)
                 self.statusBar().showMessage("所选来源已导入，不重复添加");return
             lines=[e["kind"].upper()+"："+e["source"]+(f"（{len(e['paths'])}个明确文件）" if e.get("selected_set") else "") for e in plan["entries"]]
             dialog=QDialog(self);dialog.setWindowTitle("确认同一产品资料集");dialog.resize(780,450)
@@ -817,7 +826,9 @@ class QtWorkbench(QMainWindow):
             preview=QPlainTextEdit("\n".join(lines)+"\n\n已有资料保留；BRD优先作为原生主来源。多个BRD或BOM不会静默合并。");preview.setReadOnly(True);layout.addWidget(preview)
             buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
             buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
-            if not dialog.exec():return
+            if not dialog.exec():
+                self.controller.finish_import(generation)
+                return
             if self.controller.import_stale(generation) or self.close_requested or not self._check_license():return
             steps={}
             def imported(batch):
@@ -825,7 +836,9 @@ class QtWorkbench(QMainWindow):
                 if batch["status"]=="needs_step":
                     for entry in batch["pending"]:
                         selected,ok=QInputDialog.getItem(self,"选择资料Step",entry["source"]+"；各Step不可混合",entry["steps"],0,False)
-                        if not ok:return
+                        if not ok:
+                            self.controller.finish_import(generation)
+                            return
                         steps[entry["key"]]=selected
                     if self.controller.import_stale(generation) or self.close_requested:return
                     self.tasks.submit("import-set",lambda _:import_plan(plan,steps,batch["prepared"]),imported,failed)
@@ -983,7 +996,7 @@ class QtWorkbench(QMainWindow):
                 self.invalidate()
                 raise
         def failed(error):
-            if revision!=self.revision:return
+            if not self.controller.finish_analysis(revision):return
             self.execution_log.appendPlainText("未完成："+str(error))
             self.summary.setPlainText("分析未完成："+str(error))
             self.analysis_indicator.set_state("incomplete","分析未完成 / 已取消；请查看日志")

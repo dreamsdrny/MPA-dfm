@@ -1,6 +1,12 @@
 """Authorized Qt-only desktop entry. Legacy Tk entry remains for compatibility."""
 import sys
 
+QT_DIAGNOSTICS = frozenset({
+    "--check-qt", "--check-deployment", "--check-joint", "--check-bom",
+    "--check-design-rules", "--check-hongban", "--check-bom-caf",
+    "--check-stackup-summary", "--check-audit15", "--check-boundary5",
+})
+
 
 def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)

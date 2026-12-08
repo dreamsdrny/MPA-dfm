@@ -93,8 +93,8 @@ def _gerber_layout(source):
 def _connectivity_inputs(layout):
     films=layout["films"]
     copper=[f for f in films if f["role"].startswith("copper")]
-    ordered=sorted(copper,key=lambda f:f.get("copper_index") or 1_000_000)
-    names={f.get("copper_index"):f["name"] for f in copper if f.get("copper_index")}
+    names={f["copper_index"]:f["name"] for f in copper
+           if type(f.get("copper_index")) is int and f["copper_index"]>0}
     assigned=[f["copper_index"] for f in copper if f.get("copper_index")]
     if len(set(assigned))!=len(assigned):
         raise ValueError("多个制造层引用相同铜层序号；不猜跨层连接")
@@ -126,10 +126,16 @@ def _connectivity_inputs(layout):
                 holes.append(dict(record,id=film["name"]+":"+str(record["index"]),plated=plated,geometry_wkb=surviving.wkb_hex,
                     start_layer=film.get("start_layer"),end_layer=film.get("end_layer")))
     barrels=[]
+    declared_count=layout.get("copper_layer_count")
+    layer_count=declared_count if type(declared_count) is int and declared_count>0 else max(names,default=0)
     for hole in holes:
         a,b=hole.get("start_layer"),hole.get("end_layer")
-        span=[names[i] for i in range(a,b+1) if i in names] if type(a) is int and type(b) is int and 1<=a<b<=len(ordered) else []
-        barrels.append(dict(hole,layers=span))
+        valid=type(a) is int and type(b) is int and 1<=a<b<=layer_count
+        # Absolute layer numbers do not shrink when inner artwork is missing.
+        # Connect only actual copper contacts; absent layers remain a gap.
+        span=[names[i] for i in sorted(names) if a<=i<=b] if valid else []
+        barrels.append(dict(hole,layers=span,
+            missing_span_layers=b-a+1-len(span) if valid else 0))
     return copper,terminals,barrels,logical
 
 
@@ -154,11 +160,14 @@ def _analyze_deep_source(imported, request, progress=None):
     from src.adapters.net_inventory import inventory
     from src.dfm_engine import analyze_design, load_capability, get_line_spacing_capability,capability_fingerprint
     from src.adapters.object_configuration import object_rules
+    from src.adapters.design_configuration import design_rules
     verify_sources(imported["sources"])
     option_sources=request.options.get("configuration_sources",[])
     verify_sources(option_sources)
     rule_digest=capability_fingerprint(request.factory)
     object_bundle=object_rules(request.options.get("object_rules"))
+    design_bundle=design_rules(request.options.get("design_rules"))
+    design_sources=[dict(path=design_bundle[1],sha256=design_bundle[3],type="file")]
     if imported["source"]!=str(Path(request.source).resolve()) or imported["kind"]!=request.kind:
         raise ValueError("导入来源与分析请求不一致")
     progress=progress or (lambda _stage:None)
@@ -226,6 +235,8 @@ def _analyze_deep_source(imported, request, progress=None):
             bundle=None
             result.setdefault("release_blockers",[]).append("归一化制造扫描未完成："+str(exc))
             result.setdefault("geometry_coverage",[]).append(dict(rule="normalized_scan",status="incomplete",note=str(exc),required_data="调整预算后重新扫描；保留独立图形量测/资料核对"))
+        if bundle and dict(path=design_bundle[1],sha256=design_bundle[3],type="file") not in bundle.get("input_fingerprints",[]):
+            raise ValueError("归一化扫描内部设计规则与本轮快照不一致，结果已拒绝")
         if bundle:result=attach_gerber_result(result,bundle,"mm")
         result["geometry_coverage"]=old_coverage+result.get("geometry_coverage",[])
         result["inspection_evidence"]=old_evidence+result.get("inspection_evidence",[])
@@ -351,6 +362,7 @@ def _analyze_deep_source(imported, request, progress=None):
         for warning in row.get("warnings",[]):
             result.setdefault("release_blockers",[]).append(row["layer"]+"宽度/颈宽扫描："+warning)
     result["input_fingerprints"].append(dict(path=object_bundle[1],sha256=object_bundle[3],type="file"))
+    result["input_fingerprints"].extend(design_sources)
     if option_sources and any(not s.get("sha256") for s in option_sources):
         raise ValueError("工艺配置缺少内容指纹")
     result.setdefault("release_blockers",[]).extend(layout.get("warnings",[]))
@@ -374,7 +386,7 @@ def _analyze_deep_source(imported, request, progress=None):
             continue
         issue=make_issue("DEEP-"+str(len(result.get("issues",[]))+1),"深度制造检查",loc["item"],
             "高" if loc["status"]=="fail" else "中",loc["note"],measured=loc["measured"],required=loc.get("capability"),
-            unit=loc.get("unit",""),x=loc["x_mm"],y=loc["y_mm"],layer=loc["layer"])
+            unit=loc.get("unit",""),x=loc["x_mm"],y=loc["y_mm"],layer=loc["layer"],status=loc["status"])
         issue.update(field=loc["field"],source_id=loc["source_id"],coordinate_frame_id=loc["coordinate_frame_id"],
                      member_ids=[loc["finding_id"]])
         result.setdefault("issues",[]).append(issue)
@@ -460,6 +472,7 @@ def _analyze_deep_source(imported, request, progress=None):
     model["coordinate_frame_id"]=frame
     verify_sources(imported["sources"])
     verify_sources(option_sources)
+    verify_sources(result["input_fingerprints"])
     if capability_fingerprint(request.factory)!=rule_digest or object_rules(request.options.get("object_rules"))!=object_bundle:
         raise ValueError("深度制造分析期间规则变化，结果已拒绝")
     from src.application.common import attach_summary

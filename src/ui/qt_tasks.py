@@ -31,10 +31,15 @@ class QtTasks(QObject):
     changed=Signal()
     progress=Signal(str,str)
 
-    def __init__(self, parent=None, expires=None):
+    def __init__(self, parent=None, expires=None, *, max_workers=4, max_pending=16):
         super().__init__(parent)
+        if type(max_workers) is not int or not 1<=max_workers<=32:
+            raise ValueError("Qt任务 max_workers 必须为1..32的整数")
+        if type(max_pending) is not int or not 1<=max_pending<=1024:
+            raise ValueError("Qt任务 max_pending 必须为1..1024的整数")
+        self.max_pending=max_pending
         self.pool=QThreadPool(self)
-        self.pool.setMaxThreadCount(4)
+        self.pool.setMaxThreadCount(max_workers)
         self.signals=WorkerSignals(self)
         self.signals.outcome.connect(self._receive)
         self.signals.progress.connect(self.progress)
@@ -43,7 +48,7 @@ class QtTasks(QObject):
         self.callback_errors=[]
 
     def submit(self,key,work,done,failed):
-        if key in self.pending or len(self.pending)>=16:
+        if key in self.pending or len(self.pending)>=self.max_pending:
             return False
         token=CancellationToken(self.expires)
         token.isolate_parsers=True  # source GUI gets the same bounded parsers as EXE

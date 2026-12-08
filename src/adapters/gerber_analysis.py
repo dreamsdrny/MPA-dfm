@@ -646,6 +646,7 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     from src.pcb_locations import _point, normalize_unit
     from src.dfm_rules import make_issue
     result = deepcopy(pcb)
+    result.setdefault("input_fingerprints",[]).extend(deepcopy(bundle.get("input_fingerprints",[])))
     if bundle.get("net_inventory") is not None:
         result.setdefault("network_inventories", []).append(deepcopy(bundle["net_inventory"]))
     for key in ("observed_board_size", "observed_layer_count"):

@@ -40,6 +40,20 @@ _BOOL_SOURCES = {
 }
 
 
+def _rule_mm(value, field):
+    """Normalize a rule value without leaking converter errors to callers."""
+    message = f"{field} 必须为非负有限毫米数"
+    try:
+        if isinstance(value, bool):
+            raise ValueError(message)
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not isfinite(number) or number < 0:
+        raise ValueError(message)
+    return number
+
+
 def validate_design_rules(doc, overrides=None):
     if not isinstance(doc, dict):
         raise ValueError("内部 PCB 设计规则 YAML 合同无效")
@@ -48,10 +62,7 @@ def validate_design_rules(doc, overrides=None):
         node = doc.get(section, {}).get(entry) if isinstance(doc.get(section), dict) else None
         if not isinstance(node, dict) or node.get("unit") != "mm":
             raise ValueError(f"设计规则 {section}.{entry} 需要明确 mm 单位")
-        value = node.get(field)
-        if isinstance(value, bool) or not isfinite(float(value)) or float(value) < 0:
-            raise ValueError(f"设计规则 {section}.{entry}.{field} 必须为非负有限毫米数")
-        rules[key] = float(value)
+        rules[key] = _rule_mm(node.get(field), f"设计规则 {section}.{entry}.{field}")
     for key, (section, entry) in _BOOL_SOURCES.items():
         node = doc.get(section, {}).get(entry) if isinstance(doc.get(section), dict) else None
         if not isinstance(node, dict) or not isinstance(node.get("value"), bool):
@@ -66,9 +77,7 @@ def validate_design_rules(doc, overrides=None):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} 必须为布尔值")
         else:
-            if isinstance(value, bool) or not isfinite(float(value)) or float(value) < 0:
-                raise ValueError(f"{key} 必须为非负有限毫米数")
-            value = float(value)
+            value = _rule_mm(value, key)
         rules[key] = value
     if rules["pad_gap_0201_max_mm"] < rules["pad_gap_0201_min_mm"]:
         raise ValueError("pad_gap_0201_max_mm 不得小于 pad_gap_0201_min_mm")

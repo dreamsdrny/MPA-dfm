@@ -24,6 +24,16 @@ class WorkbenchController:
     def import_stale(self, token):
         return token != self.state.import_generation
 
+    def _source_phase(self):
+        return Phase.IMPORTED if self.state.primary is not None else Phase.EMPTY
+
+    def finish_import(self, token):
+        """End an uncommitted import; never disturb a newer transaction."""
+        if self.import_stale(token):
+            return False
+        self.state.phase = self._source_phase()
+        return True
+
     def commit_batch(self, batch):
         """Commit a planned multi-source batch as the active source set."""
         state = self.state
@@ -77,14 +87,21 @@ class WorkbenchController:
         state.smt_design = {}
         state.model = None
         state.view_models = []
-        if state.phase is Phase.ANALYZING:
-            state.phase = Phase.IMPORTED
+        if state.phase is not Phase.IMPORTING:
+            state.phase = self._source_phase()
 
     def mark_analyzing(self):
         self.state.phase = Phase.ANALYZING
 
     def analysis_stale(self, token):
         return token != self.state.revision
+
+    def finish_analysis(self, token):
+        """Restore the source phase after failure/cancellation, not success."""
+        if self.analysis_stale(token):
+            return False
+        self.state.phase = self._source_phase()
+        return True
 
     def accept_payload(self, payload):
         """Store an analysis payload as the current valid results."""
