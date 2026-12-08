@@ -8,7 +8,6 @@ file carries the "preview only" warning.
 import os
 from types import SimpleNamespace
 
-import pytest
 
 from src.adapters import brd_manufacturing as mfg
 

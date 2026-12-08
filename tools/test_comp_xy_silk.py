@@ -4,7 +4,7 @@ from pathlib import Path
 
 from src.pick import parse_placement_txt, build_inventory
 from src.pcb_locations import component_coordinates, attach_locations
-from src.silk_position import check_positions, parse_geometry
+from src.silk_position import check_positions
 
 SAMPLE = """VERSION = 2.0
 UUNITS = MILS

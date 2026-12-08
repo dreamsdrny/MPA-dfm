@@ -4,7 +4,6 @@ Geometry is synthetic.  The heavy layout checks are replaced by a small fake so
 the assertions target the adapter contract: which films become which roles,
 which per-object policies are accepted, and when an unfinished scan is raised.
 """
-from pathlib import Path
 
 import pytest
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box

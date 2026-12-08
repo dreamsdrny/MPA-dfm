@@ -2,7 +2,6 @@
 import io
 import json
 import os
-import shutil
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -161,7 +160,6 @@ def test_report_race_does_not_overwrite_competing_file(tmp_path):
     pcb = {"items": [], "input_brd": "board", "coverage": {}, "issues": [], "error_count": 0,
            "warning_count": 0, "verdict": "review", "factory_label": "F", "capability_label": "C", "board_type_label": "R"}
     main, sidecar = tmp_path / "report.xlsx", tmp_path / "report.txt"
-    real_copy = shutil.copyfileobj
     def competing_creation(src, dst, **kwargs):
         # Simulate an exclusive-publication race before acquiring the target.
         dst.close()

@@ -3,7 +3,6 @@
 Only synthetic extracta view files are used.  The tests pin the documented
 behaviour that unresolved geometry becomes a gap instead of a guessed polygon.
 """
-from pathlib import Path
 
 from src.adapters.extracta import OBJECT_VIEWS
 from src.adapters.extracta_objects import parse_objects

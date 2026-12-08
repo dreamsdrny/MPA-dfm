@@ -1,5 +1,4 @@
 """Checklist workflow helpers: demo board, design extraction guards, template warnings."""
-import pytest
 
 from src.application import checklist_workflow
 

@@ -8,7 +8,6 @@ evidence produces the documented INFO/PASS/WARN statement.
 """
 from types import SimpleNamespace
 
-import pytest
 
 from src.domain import brd_physical as physical
 from src.domain.brd_model import INFO, PASS, UNAVAILABLE, WARN

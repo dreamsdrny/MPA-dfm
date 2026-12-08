@@ -3,9 +3,7 @@
 The dialog is opened on an offscreen Tk root.  Analysis and report writers are
 replaced, so these tests never touch a real BRD or write a customer report.
 """
-import os
 import tkinter as tk
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

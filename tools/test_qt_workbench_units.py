@@ -4,8 +4,6 @@ These are widget-level contracts only.  Import/analysis application services are
 stubbed; the assertions focus on stale-result guards, source isolation and the
 rule that a partial run never presents itself as a pass.
 """
-import threading
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1011,7 +1009,6 @@ def test_verified_focus_done_stale_and_failed(app):
 
         # Stale callback does nothing.
         w.model = {"a": 1}
-        snapshot = w.result
         with patch("src.application.pcb_workflow.verify_analysis_sources",
                    return_value=[]):
             with patch.object(w.board.view, "focus_point") as focus:

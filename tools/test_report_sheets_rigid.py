@@ -1,5 +1,4 @@
 """可选报告 Sheet 与 Rigid CX（Stack-up）叠构导入的回归用例。"""
-import json
 from pathlib import Path
 
 import openpyxl

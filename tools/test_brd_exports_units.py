@@ -6,7 +6,6 @@ returning an empty (and therefore "clean") result.
 """
 import os
 
-import pytest
 
 from src.adapters import brd_exports as ex
 

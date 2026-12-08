@@ -4,7 +4,6 @@ Fixtures are hand-built ZIP records and XML fragments.  These tests document
 the budget guards and the "reject non-Cadence or damaged archives" behaviour.
 """
 import io
-import os
 import struct
 import zipfile
 import zlib

@@ -16,7 +16,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +89,10 @@ def test_qt_workbench_synthetic_acceptance(tmp_path):
     assert checks["not_fabricated_full_release"] is True
     assert checks["no_tk_loaded"] is True
     assert checks["third_party_notices_menu"] is True
+    for key in ("import_phase_committed", "analysis_phase_committed", "invalidated_result_phase_restored",
+                "aborted_import_phase_restored", "failed_analysis_phase_restored",
+                "invalid_rule_values_have_field_errors", "zero_rule_preserved"):
+        assert checks[key] is True
     assert result["native_cad_executed"] is False
     assert result["full_ipc2581_schema_supported"] is False
     assert (tmp_path / "qt_board.png").exists()

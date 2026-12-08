@@ -5,9 +5,7 @@ place and a report is produced.  These tests drive the real writer/report
 modules with a two-row template and a five-status decision set, so every status
 colour/row branch runs without touching a customer file.
 """
-import datetime
 import sys
-import threading
 from pathlib import Path
 
 import openpyxl

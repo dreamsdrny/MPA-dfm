@@ -5,10 +5,9 @@ need confirmed object attributes.  Tests use synthetic shapely polygons and a
 minimal rule map, so any status/warning regression is visible without a board.
 """
 import pytest
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import Polygon
 
 from src.domain.smt_extended import (
-    PACKAGE_FIELDS,
     TEST_FIELDS,
     VCUT_FIELDS,
     check_extended_objects,

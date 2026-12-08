@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 
 import pytest
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, Polygon, box
 
 from src.adapters.smt_evidence import sha256_file
 from src.application.smt_sources import build_smt_sources, dimension, explicit_bool

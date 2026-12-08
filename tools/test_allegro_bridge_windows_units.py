@@ -6,7 +6,6 @@ any machine without touching a real desktop.
 import sys
 from types import SimpleNamespace
 
-import pytest
 
 from src.adapters import allegro_bridge
 

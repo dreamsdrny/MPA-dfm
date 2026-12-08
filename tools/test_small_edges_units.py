@@ -5,7 +5,6 @@ error contract rather than document rendering.
 """
 import json
 import zipfile
-from pathlib import Path
 
 import pytest
 

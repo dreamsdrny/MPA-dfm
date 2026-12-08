@@ -4,11 +4,8 @@ The real extracta.exe is not available here.  This file feeds documented
 ``*.out`` views and synthetic graphic rows directly, so unsupported geometry is
 reported as a gap rather than silently accepted.
 """
-import math
-from pathlib import Path
 
 import pytest
-from shapely.geometry import Polygon
 
 from src.adapters.extracta import OBJECT_VIEWS
 from src.adapters.extracta_objects import (

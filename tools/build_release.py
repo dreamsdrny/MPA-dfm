@@ -1,6 +1,8 @@
 """构建中性产品名称的限期授权包，私钥仅保存在独立管理员目录。"""
 import argparse
 import base64
+import hashlib
+import importlib.metadata
 from datetime import date, datetime
 import json
 import os
@@ -68,6 +70,41 @@ def build_name(value):
     return value
 
 
+def build_environment(config, name, qt_only, environ=None):
+    """Explicit options win over inherited build switches from other sessions."""
+    env = dict(os.environ if environ is None else environ)
+    for key in ("EVAN_BUILD_STAMP", "EVAN_QT_ONLY", "EVAN_CONFIG_DIR", "EVAN_BUILD_NAME"):
+        env.pop(key, None)
+    env.update(EVAN_CONFIG_DIR=str(config), EVAN_BUILD_NAME=name)
+    if qt_only:
+        env["EVAN_QT_ONLY"] = "1"
+    return env
+
+
+def validate_directories(output, admin):
+    """Disjoint trees prevent both delivery of keys and recursive staging copy."""
+    output, admin = Path(output).resolve(), Path(admin).resolve()
+    if output == admin or admin.is_relative_to(output) or output.is_relative_to(admin):
+        raise ValueError("管理员私钥目录与交付目录必须相互独立，不能互相包含")
+    config = (ROOT / "config").resolve()
+    if admin == config or admin.is_relative_to(config) or config.is_relative_to(admin):
+        raise ValueError("管理员私钥目录不能与源码配置目录互相包含")
+
+
+def build_inputs():
+    """Audit hashes of actual source/resources, never private keys or customer boards."""
+    paths = list((ROOT / "src").rglob("*.py")) + list((ROOT / "tools").glob("*.py"))
+    paths += list(ROOT.glob("*.py"))
+    paths += [ROOT / name for name in (
+        "MPA_DFM.spec", "requirements.txt", "requirements-dev.txt", "eq.ico", "eq.png",
+        "evan.ico", "evan.png", "evan_taskbar.png", "THIRD_PARTY_NOTICES.txt", "LICENSE")]
+    for folder in ("config", "templates", "skill"):
+        paths.extend(p for p in (ROOT / folder).rglob("*")
+                     if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    return {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(set(paths)) if p.is_file()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True)
@@ -79,11 +116,11 @@ def main():
     args = parser.parse_args()
     requested = Path(args.out).resolve()
     output, admin = unique_output(requested), Path(args.admin).resolve()
+    validate_directories(output, admin)
+    first, last = license_dates(days=args.days)  # fail before build/key side effects
     # 每次构建落到新的交付目录：已有内容一律保留，不覆盖、不删除历史 EXE。
     if output != requested:
         print(f"交付目录已存在，本次使用新目录：{output}")
-    if admin == output or admin.is_relative_to(output):
-        raise ValueError("管理员私钥目录不能放入交付目录")
     admin.mkdir(parents=True, exist_ok=True)
     key_file = admin / "issuer.dpapi"
     if key_file.exists():
@@ -93,19 +130,22 @@ def main():
         raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                 serialization.NoEncryption())
         key_file.write_bytes(protect_key(raw))
-    staging = admin / ("config-build-" + date.today().isoformat())
+    staging = admin / ("config-build-" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
     config = prepare_config(staging, key, args.embedded)
-    env = dict(os.environ, EVAN_CONFIG_DIR=str(config), EVAN_BUILD_NAME=args.name)
-    if args.qt_only:
-        env["EVAN_QT_ONLY"]="1"
+    env = build_environment(config, args.name, args.qt_only)
     # Custom display names still get a freshly hash-bound license, never a
     # renamed old EXE paired with an unrelated authorization.
-    env.pop("EVAN_BUILD_STAMP", None)
+    inputs = build_inputs()
+    audit = dict(python=sys.version, executable=sys.executable, inputs=inputs,
+                 dependencies={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
+                               if d.metadata.get("Name")}, qt_only=args.qt_only, embedded=args.embedded)
+    write_document(admin / "build-inputs.json", audit)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm",
                     "--distpath", str(output), "--workpath", str(admin / "pyinstaller"),
                     str(ROOT / "MPA_DFM.spec")], cwd=ROOT, env=env, check=True)
     exe = output / (args.name + ".exe")
-    first, last = license_dates(days=args.days)
+    if inputs != build_inputs():
+        raise ValueError("构建期间源码或资源发生变化；拒绝签发，请使用稳定快照重新构建")
     if args.embedded:
         from src.application.version import BUILD_ID
         from src.infrastructure.embedded_release import append_embedded_release
@@ -118,7 +158,8 @@ def main():
             executable_sha256=prefix_digest, executable_bytes=exe.stat().st_size,
             license=license_doc, release=release_doc), key))
         # Audit metadata belongs in the administrator directory, not beside EXE.
-        write_document(admin / "release-audit.json", dict(release_doc, final_sha256=checksums(exe)["sha256"]))
+        write_document(admin / "release-audit.json", dict(release_doc, final_sha256=checksums(exe)["sha256"],
+            source_unchanged=True, build_inputs="build-inputs.json"))
         print(json.dumps(dict(directory=str(output), executable=exe.name, starts=str(first),
                               expires=str(last), embedded=True, sha256=checksums(exe)["sha256"]), ensure_ascii=False))
         return

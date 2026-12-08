@@ -31,6 +31,8 @@ def main():
     doc,digest,size=read_embedded_release(exe)
     prefix=exe.read_bytes()[:size]
     payload=doc["payload"]
+    from src.application.version import BUILD_ID
+    assert payload["release"]["build_id"]==BUILD_ID,"EXE与当前源码BUILD_ID不一致"
     today=date.today()
     cases={"valid":doc}
     for name,changes in (
@@ -64,7 +66,8 @@ def main():
         assert data["checks"]["no_tk_loaded"]
         assert [p.name for p in folder.iterdir()]==[exe.name]
         results.append(dict(case="qt",returncode=process.returncode,**data))
-    result=dict(results=results,exe_sha256=checksums(exe)["sha256"],sidecar_files=0,expires=payload["license"]["payload"]["expires"])
+    result=dict(results=results,exe_sha256=checksums(exe)["sha256"],sidecar_files=0,
+        build_id=BUILD_ID,starts=payload["license"]["payload"]["starts"],expires=payload["license"]["payload"]["expires"])
     (out/"verification.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print(json.dumps(result,ensure_ascii=False,indent=2))
 

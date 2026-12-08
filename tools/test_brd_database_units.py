@@ -9,7 +9,6 @@ import os
 import sys
 from types import SimpleNamespace
 
-import pytest
 
 from src.adapters import brd_database as db
 

@@ -1,12 +1,10 @@
 """图形查看器：真实底片→图形模型→位图；交互合并、过期帧丢弃与不谎报。"""
-import json
-import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon
 
 from src.application.geometry_view import gerber_view, odb_view, result_view
 from src.domain.geometry_view import build_view_model, pan_viewport, viewport, zoom_viewport
@@ -127,7 +125,6 @@ def test_viewer_renders_one_bitmap_and_drops_stale_frames(viewer_root):
     view.set_model(model, "测试")
     pump(root, until=lambda: view.scale_var.get() != "未载入图形")
     assert "mm/px" in view.scale_var.get() and view._photo is not None
-    before = view.revision
     for _ in range(30):  # 连续缩放只应合并成少量请求，而不是排队 30 次重绘
         view._zoom(1.2)
     assert view._job is not None

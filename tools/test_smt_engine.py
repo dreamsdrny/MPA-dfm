@@ -1,7 +1,6 @@
 """Supplier-profile contract tests; use temp files, not production outputs."""
 import copy
 import math
-import os
 import sys
 import tempfile
 import unittest

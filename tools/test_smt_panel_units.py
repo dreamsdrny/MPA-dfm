@@ -5,7 +5,6 @@ guards are exercised.  Nothing here runs the actual SMT engine; the workflow
 call is stubbed and only the panel contract is asserted.
 """
 import tkinter as tk
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -833,7 +832,6 @@ def test_run_rejects_odb_plus_manual_gerber(root):
 # capture / accept / render
 # --------------------------------------------------------------------------
 def test_capture_analysis_validates_and_collects(root, tmp_path, monkeypatch):
-    import src.ui.smt_panel as mod
     import src.ui.paths as paths_mod
 
     monkeypatch.setattr(paths_mod, "default_output_dir", lambda: str(tmp_path))

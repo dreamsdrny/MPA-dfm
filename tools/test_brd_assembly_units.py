@@ -6,7 +6,6 @@ stays explicit and that no coordinate is invented from a snapshot.
 import os
 from types import SimpleNamespace
 
-import pytest
 
 from src.adapters import brd_assembly as assembly
 

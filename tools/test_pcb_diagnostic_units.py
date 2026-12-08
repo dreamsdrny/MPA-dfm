@@ -5,7 +5,6 @@ The expensive UI paths are exercised once, through a subprocess, in
 validation in front of them: missing inputs and outputs that would overwrite a
 source.  That keeps the safety checks covered without starting a GUI.
 """
-from pathlib import Path
 
 import pytest
 

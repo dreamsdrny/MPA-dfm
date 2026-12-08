@@ -3,7 +3,6 @@
 The fixtures are hand-written ASCII Gerber programs.  They exercise the adapter
 contract only; they do not claim compatibility with a customer CAD export.
 """
-from pathlib import Path
 
 import pytest
 

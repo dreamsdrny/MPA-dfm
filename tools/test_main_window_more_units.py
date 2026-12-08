@@ -4,8 +4,6 @@ Only presentation behaviour is asserted.  No analysis runs; task runners and
 external dialogs are replaced so a failure points at the shell code.
 """
 import os
-import sys
-import time
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace

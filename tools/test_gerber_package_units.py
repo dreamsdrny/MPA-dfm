@@ -4,7 +4,6 @@ The Gerber programs are small synthetic RS-274X/X2 fixtures.  They verify the
 adapter contract, not compatibility with any particular customer CAD export.
 """
 import zipfile
-from pathlib import Path
 
 import pytest
 

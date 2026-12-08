@@ -1,4 +1,3 @@
-import base64
 import copy
 import os
 import sys
@@ -8,8 +7,8 @@ from datetime import date
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from src.integrity import IntegrityError,checksums,verify_checksum,encrypt_bytes,decrypt_bytes,create_manifest,verify_manifest
-from src.licensing import issue_license,validate_license,public_bytes,sign_payload,verify_signed,create_authority,load_authority,write_document
+from src.integrity import IntegrityError,checksums,verify_checksum,encrypt_bytes,decrypt_bytes
+from src.licensing import issue_license,validate_license,public_bytes,verify_signed,create_authority,load_authority,write_document
 from src.startup_guard import deployment_status
 sys.path.insert(0,os.environ.get("EVAN_LICENSE_MANAGER_ROOT",r"D:\Evan\Softer-scret\Evan_License_Manager"))
 from license_manager import prepare_deployment
@@ -31,6 +30,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_renewal_revocation_exe_hash_and_wrong_key(self):
         expired=issue_license(self.key,"test","2025-01-01","2025-12-31")
+        with self.assertRaises(IntegrityError):validate_license(expired,self.public,"test",date(2026,11,13))
         renewed=issue_license(self.key,"test","2026-01-01","2027-12-31",target_sha256="abc")
         validate_license(renewed,self.public,"test",date(2026,11,13),target_sha256="abc")
         with self.assertRaises(IntegrityError):validate_license(renewed,self.public,"test",date(2026,11,13),revoked_ids=[renewed["payload"]["license_id"]],target_sha256="abc")

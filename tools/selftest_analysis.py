@@ -44,7 +44,6 @@ def main(argv=None):
     parser.add_argument("--out", default="", help="输出目录 (默认用临时目录)")
     args = parser.parse_args(argv)
 
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out_dir = args.out or tempfile.mkdtemp(prefix="brd_selftest_")
     demo_dir = os.path.join(out_dir, "demo")
     report_dir = os.path.join(out_dir, "reports")
@@ -66,7 +65,6 @@ def main(argv=None):
     # ---- 2. 跑全量分析 ----
     print("\n[2] 跑全量分析")
     from src.brd_analysis import analyze, capability_rows, write_reports
-    from src.brd_analysis.catalog import CATALOG
 
     export_files = [p for name, p in paths.items()
                     if name in ("place_txt.txt", "demo.drl", "demo_drc.rpt",

@@ -4,10 +4,8 @@ Synthetic contexts stand in for a .brd.  Assertions are about the documented
 honesty rules: no data means unavailable, imported reports are labelled, and a
 report is never silently presented as a direct read.
 """
-import os
 from types import SimpleNamespace
 
-import pytest
 
 from src.adapters import brd_capability_reports as reports
 
@@ -167,7 +165,6 @@ def test_write_rpt_csv_html_and_emit(tmp_path):
 
 def test_emit_survives_write_failures(tmp_path, monkeypatch):
     res = reports.Result(reports.CATALOG_MAP["report.board"])
-    real = reports._write_rpt
 
     def failing(path, *args, **kwargs):
         raise OSError("disk full")
