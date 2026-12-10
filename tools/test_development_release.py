@@ -52,6 +52,7 @@ QT_FLAGS = (
     "--check-qt", "--check-deployment", "--check-joint", "--check-bom",
     "--check-design-rules", "--check-hongban", "--check-bom-caf",
     "--check-stackup-summary", "--check-audit15", "--check-boundary5",
+    "--check-pcba-reference",
 )
 
 
