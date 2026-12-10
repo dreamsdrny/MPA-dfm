@@ -52,7 +52,7 @@ def odb_process_inputs(path, layout, overrides=None):
                         resin_filled=boolean.get(attrs.get(".resin_filled")), is_large=boolean.get(attrs.get(".is_large")))
             if re.fullmatch(r"r\d+(?:\.\d+)?", feature.get("symbol", ""), re.I):
                 hole["diameter_mm"] = shape.bounds[2]-shape.bounds[0]
-            allowed = {"kind", "resin_filled", "is_large", "diameter_compensation_mm", "diameter_mm"}
+            allowed = {"kind", "plated", "resin_filled", "is_large", "diameter_compensation_mm", "diameter_mm", "capped", "process_source"}
             if set(explicit)-allowed:
                 raise ValueError("未知 ODB++ 孔工艺属性："+str(set(explicit)-allowed))
             hole.update(explicit)

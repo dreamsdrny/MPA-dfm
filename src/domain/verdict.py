@@ -19,6 +19,11 @@ def finalize_verdict(result, geometry=None):
     部分覆盖纳入放行门槛。不传时仅按参数判定（兼容独立参数分析）。
     """
     items = result.get("items", [])
+    if "issues" in result:
+        from src.domain.pcb_issues import summarize_issues, compute_risk_score
+        result["issue_summary"] = summarize_issues(result["issues"])
+        result["risk"] = compute_risk_score(result["issues"])
+        result["risk"]["scope_note"] = "问题记录启发式评分，非生产良率预测；报告类别合并不修改原始判定"
     error_count = sum(it.get("status") == "fail" for it in items)
     warning_count = sum(it.get("status") == "warn_limit" for it in items)
     result["error_count"] = error_count

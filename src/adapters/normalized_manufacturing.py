@@ -82,7 +82,7 @@ def scan_normalized_layout(layout, design, capability, options=None):
     hole_overrides=options.get("hole_attributes",{})
     if not isinstance(hole_overrides,dict):
         raise ValueError("hole_attributes需逐孔ID对象")
-    allowed_hole={"process","plated","resin_filled","is_large","diameter_compensation_mm"}
+    allowed_hole={"process","plated","resin_filled","is_large","diameter_compensation_mm","capped","process_source","kind"}
     if any(not isinstance(v,dict) or set(v)-allowed_hole for v in hole_overrides.values()):
         raise ValueError("逐孔策略不能改写坐标/孔径/跨度；仅支持明确工艺属性")
     for original in layout.get("holes",[]):
@@ -114,6 +114,11 @@ def scan_normalized_layout(layout, design, capability, options=None):
             raise ValueError("孔工艺仅允许明确mechanical/laser")
         if h.get("plated") is not None and type(h["plated"]) is not bool:
             raise ValueError("孔镀覆属性必须是布尔值")
+        if h.get("kind") not in (None,"via","pin","VIA","PIN"):
+            raise ValueError("孔对象kind仅支持via/pin，不从孔径猜用途")
+        for key in ("resin_filled","capped"):
+            if h.get(key) is not None and type(h[key]) is not bool:raise ValueError(key+"必须是明确布尔值")
+        if h.get("process_source") is not None and not isinstance(h["process_source"],str):raise ValueError("逐孔工艺来源必须为字符串")
     drills=[dict(path=layout["source_path"],holes=drill_records,warnings=[],brd_alignment=False)] if drill_records else []
     outline=from_wkb(layout["profile"]["geometry_wkb"]) if layout.get("profile",{}).get("status")=="parsed" else GeometryCollection()
     # Geometry identity is available, but process intent (open/SMD/tented/test
@@ -147,6 +152,12 @@ def scan_normalized_layout(layout, design, capability, options=None):
                 # Do not fill holes/cutouts while projecting it into that schema.
                 continue
             allowed=policy.get(ident,{})
+            attrs=r.get("attributes",{})
+            explicit_smd=attrs.get(".smd")
+            if type(explicit_smd) is bool:
+                if "smd" in allowed and allowed["smd"] != explicit_smd:
+                    raise ValueError("焊盘SMD策略与ODB原始声明冲突："+ident)
+                allowed=dict(allowed,smd=explicit_smd)
             if any(k in allowed and type(allowed[k]) is not bool for k in ("mask_required","smd","coverlay_open_required")):
                 raise ValueError("焊盘工艺策略必须使用明确布尔值")
             if allowed.get("mask_policy") not in (None,"","open","smd","required","tented"):
@@ -157,6 +168,9 @@ def scan_normalized_layout(layout, design, capability, options=None):
         raise ValueError("焊盘策略未命中原始引脚身份；不按最近坐标猜匹配")
     options.setdefault("pad_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,pads=pads))
     options.setdefault("trace_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,traces=traces))
+    options["pcba_actual"] = dict(packages={r["refdes"]: r.get("package") or r.get("footprint")
+        for r in layout.get("component_records", layout.get("components", []))
+        if r.get("refdes") and (r.get("package") or r.get("footprint"))})
     result=scan_layout_checks(str(Path(layout["source_path"]).parent),films,set(),copper_checks,mask_checks,outline,
         capability,layers,options,limits,drills=drills,object_rule_bundle=object_rules(options.get("object_rules")),
         design_rule_bundle=design_bundle)

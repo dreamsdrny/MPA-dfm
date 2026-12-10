@@ -125,15 +125,18 @@ def attach_joint_analysis(payload, records, settings, bom_path="", results=None,
     for row in joint["checks"]:
         if row["status"] not in ("fail", "review"):
             continue
-        result.setdefault("items", []).append(dict(category="联合资料/电气核对", item=row["rule"], field=row["rule"],
+        from src.domain.joint_labels import joint_label, JOINT_LABELS
+        display_rule=joint_label(row["rule"])
+        result.setdefault("items", []).append(dict(category="联合资料/电气核对", item=display_rule, field=row["rule"],
             source="联合证据图", source_detail=" / ".join(row["source_ids"]), evidence_id=row["evidence_id"],
             status="fail" if row["status"] == "fail" else "warn_limit", design=row["measured"], capability=row["required"],
             unit=row["unit"], message=row["note"], note=row["scope"]))
         from src.domain.pcb_issues import make_issue
-        issue = make_issue("JOINT-"+str(len(result.get("issues", []))+1), "联合资料/电气核对", row["rule"],
+        issue = make_issue("JOINT-"+str(len(result.get("issues", []))+1), "联合资料/电气核对", display_rule,
                            "高" if row["status"] == "fail" else "中", row["note"], count=1,
                            suggestion="按联合来源台账核对所有原始字段、版本与坐标证据；修正后对同版资料重新执行，不覆盖冲突值")
         issue.update(status=row["status"], picture=False, source_detail=" / ".join(row["source_ids"]),
+                     field=row["rule"], report_notice=row["rule"] in JOINT_LABELS and row["status"] != "fail",
                      evidence_id=row["evidence_id"], source_id="joint-analysis")
         result.setdefault("issues", []).append(issue)
     for gap in joint["gaps"]:

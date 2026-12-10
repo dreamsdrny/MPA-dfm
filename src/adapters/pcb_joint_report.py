@@ -1,5 +1,6 @@
 """Literal, traceable joint evidence appendix for every workbook presentation."""
 from src.adapters.review_report import _sheet, _record
+from src.domain.joint_labels import joint_label
 
 
 def append_joint_sheets(book, result):
@@ -29,6 +30,7 @@ def append_joint_sheets(book, result):
             # WKB can be huge and is already preserved in the JSON run snapshot.
             # Excel stores identity/field evidence, not duplicated copper bytes.
             values = [row.get(k) for k in keys]
+            if title == "联合分析核对":values[0] = joint_label(row.get("rule"))
             if title == "跨文件对象映射":
                 values[-1] = _observations(row.get("observations", []))
             _record(ws, values)

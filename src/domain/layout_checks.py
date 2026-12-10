@@ -249,6 +249,19 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
             errors.append("原生孔匹配多个NC孔，保留缺口，不按最近孔猜身份")
         else:
             process_holes.append(obj)
+    from src.domain.pcba_reference import scan_pcba_reference, PCBABudgetExceeded, CHECKS as PCBA_CHECKS
+    pcba_holes = [(dict(path=h.get("source", "原生孔")), h) for h in process_holes]
+    try:
+        scan_pcba_reference(available, pcba_holes, dict(options, _pcba_board_outline=outline), layers, emit, pairs, coverage, errors, limits)
+    except PCBABudgetExceeded as exc:
+        errors.append(str(exc))
+        for key, (label, need) in PCBA_CHECKS.items():
+            coverage.append(dict(rule="pcba_"+key, label=label, status="incomplete", checked=0,
+                note=str(exc)+"；此前已发现的问题保留，本类检查未完成", required_data=need))
+        from src.domain.pcba_assembly import CHECKS as ASSEMBLY_CHECKS
+        for key, (label, need) in ASSEMBLY_CHECKS.items():
+            coverage.append(dict(rule="assembly_"+key, label=label, status="incomplete", checked=0,
+                note=str(exc)+"；此前已发现的问题保留，本类检查未完成", required_data=need))
     process = scan_hole_manufacturing(process_holes, list(available.values()),
         max((r["index"] for r in layers), default=0), options, outline, limits)
     remaining = max(0, limits.max_findings-len(checks))

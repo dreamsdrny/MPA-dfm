@@ -305,6 +305,7 @@ class QtWorkbench(QMainWindow):
         inputs_menu.addAction("新建资料集（清空当前导入）",self.new_source_set)
         inputs_menu.addAction("导出联合分析身份/配准合同模板…",self.save_joint_contract)
         inputs_menu.addAction("导入联合分析身份/配准合同…",self.browse_joint_contract)
+        inputs_menu.addAction("导出PCBA问题检查模板（含装配8项）…",self.save_pcba_reference)
         self.resize(1360,880)
         self.setMinimumSize(960,640)
         screen=self.screen()
@@ -911,6 +912,16 @@ class QtWorkbench(QMainWindow):
             def done(options):
                 self.controller.set_options(options);self.invalidate()
             self.tasks.submit("options",lambda progress:read_options(path),done,self._error)
+
+    def save_pcba_reference(self):
+        if self.tasks.pending or self.close_requested or not self._check_license():return
+        path=QFileDialog.getSaveFileName(self,"导出PCBA检查模板（填写数据手册/对齐依据）","pcba_requirements.json","JSON (*.json)")[0]
+        if not path:return
+        from src.application.reports import write_pcba_reference_template
+        from copy import deepcopy
+        result=deepcopy(self.result)
+        self.tasks.submit("pcba-template",lambda _:write_pcba_reference_template(path,result),
+            lambda _:self.statusBar().showMessage("PCBA模板已保存；填写实际依据后通过工艺/对象配置导入，重新分析"),self._error)
 
     def save_joint_contract(self):
         if not self.imported or self.tasks.pending or self.close_requested or not self._check_license():return

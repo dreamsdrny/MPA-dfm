@@ -374,7 +374,8 @@ def _analyze_deep_source(imported, request, progress=None):
     frame=register_geometry(result,request.source,request.kind,locations)
     result["geometry_sources"][frame]["step"]=layout.get("selected_step")
     result.setdefault("report_geometry_sources",{})[frame]=dict(coordinate_frame_id=frame,layers=[
-        dict(name=f["name"],role=f["role"],geometry_wkb=f["geometry_wkb"],source=f["source"])
+        dict(name=f["name"],role=f["role"],side=f.get("side"),copper_index=f.get("copper_index"),
+             start_layer=f.get("start_layer"),end_layer=f.get("end_layer"),geometry_wkb=f["geometry_wkb"],source=f["source"])
         for f in layout["films"] if f["role"]!="unknown"]+([
             dict(name="Profile",role="outline",geometry_wkb=layout["profile"]["geometry_wkb"],source=request.source)]
             if layout.get("profile",{}).get("status")=="parsed" else []))

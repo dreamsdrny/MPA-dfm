@@ -97,6 +97,7 @@ class IssuePictureContext:
 
     def _layers(self, entry):
         from src.adapters.gerber_analysis import identify_layer
+        from src.adapters.report_geometry import select_picture_layers
         target = str(entry.get("layer", "")).lower()
         side = "bottom" if "bottom" in target or target == "bot" else "top"
         if entry["scope"]=="PCB" and self.pcb.get("geometry_sources"):
@@ -106,10 +107,13 @@ class IssuePictureContext:
             snapshot=snapshots.get(entry.get("source_id"))
             if snapshot and snapshot.get("coordinate_frame_id")==entry.get("coordinate_frame_id"):
                 from shapely import from_wkb
-                candidates=[dict(role=r["role"],name=r["name"],path=r.get("source",owner["path"]),
+                candidates=[dict(role=r["role"],name=r["name"],side=r.get("side"),copper_index=r.get("copper_index"),
+                    start_layer=r.get("start_layer"),end_layer=r.get("end_layer"),path=r.get("source",owner["path"]),
                     geometry=from_wkb(r["geometry_wkb"]),objects=[]) for r in snapshot.get("layers",[])]
-                exact=[r for r in candidates if r["name"].lower()==target or r["role"].lower()==target]
-                return exact+[r for r in candidates if r["role"]=="outline" and r not in exact]
+                selected=select_picture_layers(candidates,entry)
+                if selected:return selected
+                # Old saved snapshots may omit layer metadata; reread only the
+                # same owner/step, never another file's coordinate frame.
             if owner["kind"] in ("odb","ipc2581"):
                 key=(owner["kind"],owner["path"],owner.get("step"))
                 if key not in self.cache:
@@ -121,9 +125,10 @@ class IssuePictureContext:
                         from src.adapters.ipc2581_reader import parse_ipc2581
                         parsed=parse_ipc2581(owner["path"],owner.get("step"))
                     from shapely import from_wkb
-                    self.cache[key]=[dict(role=r["role"],name=r["name"],path=r.get("source",owner["path"]),
+                    self.cache[key]=[dict(role=r["role"],name=r["name"],side=r.get("side"),copper_index=r.get("copper_index"),
+                        start_layer=r.get("start_layer"),end_layer=r.get("end_layer"),path=r.get("source",owner["path"]),
                         geometry=from_wkb(r["geometry_wkb"]),objects=[]) for r in parsed.get("films",[])]
-                return [r for r in self.cache[key] if r["name"].lower()==target or r["role"].lower()==target]
+                return select_picture_layers(self.cache[key],entry)
         # Component-coordinate/BOM comparisons are not geometry findings. Never
         # draw their unrelated coordinates on a manufacturing source's copper.
         if entry["scope"]=="SMT" and self.smt.get("picture_odb_layers"):
@@ -199,6 +204,25 @@ class IssuePictureContext:
                 return None,"未生成图片：孔对不是BRD原生坐标"
         if not layers and not use_objects:
             return None, "未生成图片：缺少对应 Gerber/已确认对象轮廓" + ("；"+error if error else "")
+        if layers and all(film["role"] == "outline" for film in layers) and not use_objects:
+            return None, "未生成问题图片：仅取得板框，缺少该问题对应铜层/焊盘/孔轮廓，不用板框代替缺陷图"
+        pad_hole = []
+        evidence_shapes = []
+        evidence_labels = {}
+        if layers and entry["scope"] == "PCB":
+            from shapely import from_wkb
+            for record in entry.get("evidence_geometry", []):
+                shape=from_wkb(record["geometry_wkb"])
+                if not shape.is_empty and shape.is_valid:
+                    evidence_shapes.append((record.get("role", "object"),shape))
+                    if record.get("refdes"):
+                        evidence_labels[id(shape)]=str(record["refdes"])+":"+str(record.get("pin") or "")
+        if entry.get("pad_geometry_wkb") and entry.get("hole_geometry_wkb"):
+            # These are exact scan witnesses in this finding's coordinate owner.
+            # A valid owner/frame and matching layer are required above.
+            if layers and entry["scope"] == "PCB":
+                from shapely import from_wkb
+                pad_hole = [from_wkb(entry[key]) for key in ("pad_geometry_wkb", "hole_geometry_wkb")]
         width,height=size or (PICTURE_WIDTH,PICTURE_HEIGHT)
         high_resolution=width>=1000
         font=None
@@ -217,6 +241,11 @@ class IssuePictureContext:
                        row.get("side")==entry.get("side",entry.get("layer"))] if entry.get("pin") and use_objects else []
         if pin_selected:radius=.6
         points=[(x,y)]
+        for shape in pad_hole:
+            a,b,c,d=shape.bounds
+            points.extend([(a,b),(c,d)])
+        for role,shape in evidence_shapes:
+            a,b,c,d=shape.bounds;points.extend([(a,b),(c,d)])
         for hole in hole_pair:
             hx,hy,d = (finite(hole.get(k)) for k in ("x_mm","y_mm","diameter_mm"))
             if hx is not None and hy is not None and d is not None and d>0:
@@ -266,12 +295,19 @@ class IssuePictureContext:
                     paint(part, fill, outline)
         sources = []
         visible_geometry = False
+        visible_primary = False
         colors = {"copper": "#d79529", "mask": "#236f3d", "silkscreen": "#eeeecc", "paste": "#7d91af", "outline": "#ffffff"}
-        for film in layers:
+        # Aperture overlays are outlines, not opaque paint covering the copper.
+        for film in sorted(layers,key=lambda f:0 if f["role"].startswith("copper") else 2 if f["role"]=="drill" else 1):
             checkpoint()
             part = (film["geometry"].boundary if film["role"]=="outline" else film["geometry"]).intersection(window)
             visible_geometry |= not part.is_empty
-            paint(part, colors.get(film["role"].split("_")[0], "#999999"))
+            if film["role"] != "outline":visible_primary |= not part.is_empty
+            role=film["role"].split("_")[0]
+            if role in ("mask","paste") and len(layers)>1:
+                paint(part.boundary,None,colors[role])
+            elif role=="drill":paint(part,"#101820","#70ccec")
+            else:paint(part, colors.get(role, "#999999"))
             if film["role"] == "outline":
                 for obj in film["objects"]:
                     if obj.get("centerline") is not None:
@@ -280,6 +316,27 @@ class IssuePictureContext:
                         paint(local, "#ffffff")
             sources.append(film["path"])
         object_count = 0
+        evidence_colors={"laser_region":"#dd80ff","thermal_pad":"#ffe18c","smd_pad":"#ffe18c",
+            "test_pad":"#70ccec","silkscreen":"#eeeecc","component_body":"#ad91d5","panel_outline":"#ffffff",
+            "trace":"#ff9999","hole":"#70ccec","physical_lead":"#dd80ff"}
+        for role,shape in evidence_shapes:
+            paint(shape.boundary.intersection(window),None,evidence_colors.get(role,"#70ccec"))
+            object_count+=1
+            if entry.get("refdes") and role in ("thermal_pad","component_body","laser_region","test_pad","smd_pad"):
+                a,b,c,d=shape.bounds
+                draw.text(transform(a,d),evidence_labels.get(id(shape),str(entry["refdes"])+":"+str(entry.get("pin") or "")),fill="white",font=font)
+        if pad_hole:
+            pad_shape, hole_shape = pad_hole
+            paint(pad_shape.intersection(window), "#d79529", "#ffe18c")
+            paint(hole_shape.intersection(window), "#101820", "#70ccec")
+            overlap=pad_shape.intersection(hole_shape)
+            paint(overlap.intersection(window), "#521c27", "#ff5555")
+            paint(hole_shape.boundary.intersection(window), None, "#70ccec")
+            if entry.get("refdes"):
+                a,b,c,d=pad_shape.bounds
+                draw.text(transform(a,d), str(entry["refdes"])+":"+str(entry.get("pin") or "?"),fill="#ffffff",font=font)
+            visible_primary = True
+            object_count += 2
         if hole_pair:
             from shapely.geometry import Point
             if mode=="overview":
@@ -339,6 +396,8 @@ class IssuePictureContext:
                     draw.text(transform(px,py),str(row.get("refdes",""))+":"+str(row.get("pin","")),fill="white",font=font)
         if not visible_geometry and not object_count:
             return None, "未生成图片：此位置未取得对象轮廓"
+        if not visible_primary and not object_count and entry.get("layer") != "outline":
+            return None, "未生成问题图片：该位置只有板框，没有对应问题图形"
         mx,my=transform(x,y)
         draw.rectangle((mx-10,my-10,mx+10,my+10), outline="#ff3333", width=2)
         draw.line((mx-16,my,mx+16,my), fill="#ff3333", width=1)
@@ -360,6 +419,7 @@ class IssuePictureContext:
         boundary_note = "；PLACE_BOUND 为占位边界，非本体认证" if any(row.get("boundary") == "place_bound" for row in selected) else ""
         if mode=="overview":boundary_note+="；总览仅表示当前同源已提供轮廓范围，无板框不证明完整板外形"
         measurement_note = "；红线为两圆孔壁最近点；数值来自圆孔几何解析测量，图形非CAD屏幕截图" if hole_pair else ""
+        if pad_hole:measurement_note += "；金色为实际SMD铜盘，青色边界为实际孔，暗红色为盘孔交叠区域；不是示意孔"
         return stream, "真实资料局部图；红框为问题位置（非尺寸标尺）；保持原点轴向，不自动镜像底面；" + str(entry.get("caption", "代表位置")) + boundary_note + measurement_note + "\n来源：" + "；".join(dict.fromkeys(sources))
 
 

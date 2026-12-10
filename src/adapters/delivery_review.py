@@ -31,7 +31,7 @@ def compact_cover(wb, pcb, smt, meta, entries, verdict, content, hidden_low, gap
               sum(len(_members(e)) for e in entries), len(hidden_low), len(gaps),
               "真实同源几何重绘，不是CAD屏幕截图；总览定位＋局部细节；无可靠坐标不生成伪图。",
               "部分资料/局部量测不等于全板制造放行；结论未因报告筛选改变。来源哈希、原结论依据及未完成范围见“分析依据”。",
-              "两种模式均保留全部原始记录；简洁每类代表位置双图，详细逐位置双图；超出图片预算仍保留全部明细。",
+              "同类问题汇总一次；完全相同的记录折叠，原始快照不变；不同来源/限值/状态逐条保留。简洁每类代表位置双图，详细逐位置双图。",
               (pcb or {}).get("report_filter_note") or "仅显示所选内容与优先级；资料提示单独统计，未输出不代表已检查通过。")
     for label, value in zip(MAIN_FIELDS, values):
         _append(ws, [label, value])
@@ -87,6 +87,27 @@ def advice(entry):
     elif "native_pth_wall_spacing" in fields:
         action = "分开评审BRD约束设置与当前圆通孔实测；实测满足时不要求移动该孔对，优先核实约束是否应提升至板厂能力，预防后续布孔风险。"
         close = "确认适用孔径、孔跨度和板厂能力，更新约束后重新扫描；圆孔局部实测不替代成品公差、非圆孔或全板制造认证。"
+    elif "design_smd_pad_hole" in fields:
+        action = "定位明细中的位号、引脚与孔ID，核对同面铜盘和孔跨度。若孔位于需印刷锡膏的焊盘内，优先移孔，或取得逐孔填孔/盖铜等批准工艺；有孔本身不等于未塞孔或必然虚焊。"
+        close = "用同版铜层和钻孔资料复测，确认孔确实到达该面，并结合填孔、盖铜及焊接工艺记录评审。金色铜盘、青色孔边及交叠区须与原始对象一致，不以板框截图代替证据。"
+    elif "assembly_thermal_ground_pad" in fields:
+        action = "按具体MOS/QFN等器件数据手册核对接地散热盘、Via孔径/跨度及开孔或填孔盖铜策略。不能通用禁止热盘内Via，也不能以增加孔或设计图代替X-ray空洞率证据。"
+        close = "取得当前料号及焊接工艺批准要求，重新核查逐孔参数；空洞率按该器件真实X-ray记录与确认上限比较，缺证据不得自动关闭。"
+    elif "assembly_laser_design" in fields:
+        action = "按当前产品批准的二维码区域尺寸，分别核查框内孔、实际走线、测试点边沿净距和表面平整证据；6mm/8mm不得跨产品套用。"
+        close = "更新同版镭雕区及制造资料重新量测；确认孔/走线清单完整，表面平整与扫码等级仍需实际工艺评审。"
+    elif "assembly_panel_marks" in fields:
+        action = "核对完整Panel每个装配面的Mark清单，按当前要求补足数量并非对称布置，核查Mark中心到真实Panel板边距离；不用单板Mark或圆盘代替。"
+        close = "重新导出当前Panel与Mark坐标，确认每面完整清单、识别方向及工艺边要求后复测；无Mark资料不等于确认无Mark。"
+    elif "assembly_test_pad_clearance" in fields:
+        action = "按明细网络区分同网/异网，核对是测试点铜边还是开窗边到器件SMD盘边的净距；如规则限定器件高度，先确认高度，不能用中心距代替。"
+        close = "调整测试点或邻近器件后，以同一面、同一网络身份和原适用限值复测，避免跨面或不明网络误判。"
+    elif "assembly_silk_smd" in fields:
+        action = "将同面丝印文字/图形移离明确SMD铜盘，按当前工艺确认的净距留边；丝印到阻焊开窗与到SMD铜盘是不同检查。"
+        close = "重新输出同版丝印与铜层，复测全部涉及焊盘，不仅查看代表位置；保留关键位号可读性。"
+    elif "assembly_component_edge" in fields:
+        action = "将明确器件本体移离实际板边/挖空，或评审工艺边与搬运保护；以真实本体边沿测量，不按器件原点或焊盘包络判断。"
+        close = "重新导出本体与板框，按当前器件批准间距复测，另行确认分板/传送治具及工艺边。"
     else:
         action = entry.get("suggestion") or "依据本页来源、实测与适用限值定位全部记录，确认设计意图后修订设计；缺资料时先补齐资料，不推断默认值。"
         close = "用更新后的同版资料、原适用规则复测全部记录，并核对覆盖范围与阻塞；未经工程确认不标记已解决。"
@@ -147,7 +168,7 @@ def summary_row(ws, number, entry, description, suggestion, details):
     ws.cell(row, 7).fill = PatternFill("solid", fgColor=SEVERITY_COLORS.get(severity, "D9D9D9"))
     ws.cell(row, 4).comment = Comment(str(_text(description)), "EQ")
     ws.cell(row, 5).comment = Comment(str(_text(suggestion)), "EQ")
-    ws.cell(row, 6).comment = Comment(f"数量口径：{len(members)}条原始位置/记录，不去重、不改变结论。类别范围：{entry.get('scope')}。", "EQ")
+    ws.cell(row, 6).comment = Comment(f"数量口径：{len(members)}条位置/记录；仅折叠完全相同的重复载荷，不合并不同来源、限值或状态；不改变结论。类别范围：{entry.get('scope')}。", "EQ")
     ws.cell(row, 8).comment = Comment(f"打开是评审流程状态；原分析状态：{entry.get('status')}。不表示所有成员均不符合，逐条原状态见Issue页。", "EQ")
     ws.cell(row, 9).comment = Comment("供客户填写意见；留空表示未反馈，不自动关闭问题。", "EQ")
     if details:

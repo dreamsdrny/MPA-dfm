@@ -285,7 +285,9 @@ def pcb_geometry_options(payload, layer_count, aligned):
         manufacturing.append(dict(h, id=f"BRD-hole-{i}", kind="via" if h.get("kind") == "VIA" else "pin",
             diameter_mm=diameter, outline=list(shape.exterior.coords), start_layer=start, end_layer=end,
             alignment_confirmed=bool(aligned), brd_alignment=bool(aligned)))
-    return dict(manufacturing_holes=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned), holes=manufacturing),
+    return dict(component_packages={r["refdes"]:r.get("footprint") or r.get("package") for r in payload.get("components",[])
+                                   if r.get("refdes") and (r.get("footprint") or r.get("package"))},
+                manufacturing_holes=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned), holes=manufacturing),
                 pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
                                   complete=objects.get("complete", {}).get("pads", False), pads=pads),
                 via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),

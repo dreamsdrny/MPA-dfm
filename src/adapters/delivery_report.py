@@ -21,6 +21,7 @@ from src.domain.pcb_issues import SEVERITY_ORDER
 from src.domain.report_content import DEFAULT_CONTENT,normalize_content,describe_content
 from src.domain.report_priority import is_low_priority,keep_keys,report_keep_key
 from src.infrastructure.cancellation import checkpoint
+from src.domain.joint_labels import is_report_notice
 
 BLUE="173F80";PURPLE="9464D9";PALE="EEF3FC"
 
@@ -145,9 +146,9 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
     content=normalize_content(meta.get("report_content"),default=DEFAULT_CONTENT)
     entries=review_entries(pcb,smt);keep=keep_keys(meta.get("report_keep_low_priority"))
     hidden_low=[e for e in entries if not content["low_priority"] and is_low_priority(e) and report_keep_key(e) not in keep]
-    gaps=[e for e in entries if e.get("status") in ("info","missing","unconfigured")]
+    gaps=[e for e in entries if is_report_notice(e)]
     entries=[e for e in entries if content["low_priority"] or not is_low_priority(e) or report_keep_key(e) in keep]
-    entries=consolidate_entries([e for e in entries if e.get("status") not in ("info","missing","unconfigured")])
+    entries=consolidate_entries([e for e in entries if not is_report_notice(e)])
     wb=Workbook();wb.remove(wb.active);context=IssuePictureContext(pcb,smt)
     verdict=combined_verdict(pcb,smt) if kind=="dfm" else (pcb or smt or {}).get("verdict","未完成")
     if revised:compact_cover(wb,pcb,smt,meta,entries,verdict,content,hidden_low,gaps)
@@ -259,8 +260,7 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
             for r in rows:_record(ws,[r.get(k) for k in keys])
     if content["scope_gaps"]:
         ws=_sheet(wb,"检查范围与缺口",["范围","依据 / 未完成原因"],[18,130])
-        if revised:
-            for entry in gaps:_record(ws,[entry.get("scope"),str(entry.get("label"))+"："+str(entry.get("description"))])
+        for entry in gaps:_record(ws,[entry.get("scope"),str(entry.get("label"))+"："+str(entry.get("description"))])
         for scope,result in (("PCB",pcb),("SMT",smt)):
             for note in (result or {}).get("release_blockers",[])+ (result or {}).get("verdict_reasons",[]):_record(ws,[scope,note])
     # Keep the home readable. Full hashes/barriers have a linked audit appendix,
@@ -288,8 +288,10 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
         for note in notes:_record(audit,[scope+"结论依据 / 未完成范围",note])
         sources=(result or {}).get("input_fingerprints",[])+((result or {}).get("linked_source_fingerprints",[]) if revised else [])
         for source in sources:_record(audit,[scope+"快照",str(source.get("path",""))+"\nSHA-256 "+str(source.get("sha256","未获取"))])
+    for e in gaps:
+        if revised or e.get("report_notice"):
+            _record(audit,[str(e.get("scope"))+"资料提示",str(e.get("label"))+"："+str(e.get("description"))])
     if revised:
-        for e in gaps:_record(audit,[str(e.get("scope"))+"资料提示",str(e.get("label"))+"："+str(e.get("description"))])
         if summary is not None and not entries:
             _append(summary,[0,"当前筛选无问题类别","","未输出不代表未检查范围通过；资料缺口见分析依据。","补齐资料、核对筛选范围后重新分析。",0,"未判定","待评审",""])
     from src.adapters.review_report import _text

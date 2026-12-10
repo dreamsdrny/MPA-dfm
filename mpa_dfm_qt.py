@@ -5,6 +5,7 @@ QT_DIAGNOSTICS = frozenset({
     "--check-qt", "--check-deployment", "--check-joint", "--check-bom",
     "--check-design-rules", "--check-hongban", "--check-bom-caf",
     "--check-stackup-summary", "--check-audit15", "--check-boundary5",
+    "--check-pcba-reference",
 })
 
 
@@ -26,6 +27,7 @@ def main(argv=None):
     parser.add_argument("--check-stackup-summary")
     parser.add_argument("--check-audit15")
     parser.add_argument("--check-boundary5")
+    parser.add_argument("--check-pcba-reference")
     parser.add_argument("--analysis-snapshot")
     parser.add_argument("--reference-gerber")
     parser.add_argument("--bom")
@@ -42,10 +44,10 @@ def main(argv=None):
         ensure_ui_font()
         context=prepare_startup(license_path=args.license,ui_backend="qt")
     except (OSError,ValueError) as exc:
-        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5:
+        if args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5 or args.check_pcba_reference:
             from src.application.qt_settings import save_diagnostic
             from pathlib import Path
-            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5)
+            output=Path(args.check_qt or args.check_deployment or args.check_joint or args.check_bom or args.check_design_rules or args.check_hongban or args.check_bom_caf or args.check_stackup_summary or args.check_audit15 or args.check_boundary5 or args.check_pcba_reference)
             output.parent.mkdir(parents=True,exist_ok=True)
             save_diagnostic(output,dict(valid=False,error=str(exc)))
             return 1
@@ -63,6 +65,14 @@ def main(argv=None):
     if args.check_qt:
         from src.ui.qt_diagnostic import check_qt
         result=check_qt(args.check_qt,context)
+        return 0 if result["valid"] else 1
+    if args.check_pcba_reference:
+        from src.application.pcba_reference_diagnostic import check_pcba_reference
+        from src.application.qt_settings import save_diagnostic
+        from pathlib import Path
+        result=check_pcba_reference()
+        output=Path(args.check_pcba_reference);output.parent.mkdir(parents=True,exist_ok=True)
+        save_diagnostic(output,result)
         return 0 if result["valid"] else 1
     if args.check_audit15:
         from src.ui.qt_audit15_diagnostic import check_audit15

@@ -237,12 +237,23 @@ def scan_design_rule_checks(available, hole_records, outline, capability, layers
             hole_checked += 1
             for j in tree.query(pad["geometry"], predicate="intersects"):
                 drill, hole = hole_shapes[int(j)]
+                # A blind/buried hole elsewhere in the stack cannot drain this
+                # surface land. Unknown spans remain candidates, not proof.
+                copper_index = available[pad["layer"]].get("copper_index")
+                if copper_index is None:
+                    copper_index = 1 if pad["layer"] == "copper_top" else total_layers if pad["layer"] == "copper_bottom" else None
+                start, end = hole.get("start_layer"), hole.get("end_layer")
+                if copper_index and start is not None and end is not None and not start <= copper_index <= end:
+                    continue
                 if hole["geometry"].intersection(pad["geometry"]).area > .002 ** 2:
                     report(available[pad["layer"]], hole["geometry"].representative_point(),
                            "SMD 焊盘上存在孔", "design_smd_pad_hole", 0, 0, "smd_pad_hole_review",
                            f"焊盘 {pad.get('id', '')}；孔索引 {hole['index']}；工艺 {hole.get('process') or '未声明'}；"
                            "需确认塞孔/盖孔/树脂填孔工艺，防止锡膏流失与虚焊", drill_source=drill["path"],
-                           refdes=pad.get("refdes", ""), object_id=pad.get("id", ""))
+                            refdes=pad.get("refdes", ""), pin=pad.get("pin", ""), object_id=pad.get("id", ""),
+                            other_object_id=hole.get("id", hole["index"]),
+                            pad_geometry_wkb=pad["geometry"].wkb_hex, hole_geometry_wkb=hole["geometry"].wkb_hex,
+                            measurement_basis="smd_pad_hole_intersection", start_layer=start, end_layer=end)
     covered("design_smd_pad_hole", "measured" if hole_checked and not hole_missing and pad_complete else
             "partial" if hole_checked else "missing",
             f"已检查 {hole_checked} 个 SMD 焊盘；未判定 {hole_missing} 个",

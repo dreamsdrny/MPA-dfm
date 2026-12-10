@@ -76,6 +76,8 @@ def review_entries(pcb=None,smt=None):
         groups=group_issues(pcb.get("issues",[]),pcb.get("problem_locations",[]))
         for group,entry in zip(groups,pcb_entries(pcb,groups)):
             entry["members"]=deepcopy(issue_locations(group,pcb.get("problem_locations",[]),with_coordinates=False))
+            from src.domain.joint_labels import explain_joint_entry
+            explain_joint_entry(entry)
             entries.append(entry)
     if smt:entries.extend(smt_entries(smt))
     # Unrepresented SMT supplementary findings must not disappear from review.
@@ -156,7 +158,8 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
     for entry in entries:
         # Keep parameter/missing-data notices out of the picture-heavy queue,
         # but never hide them or change the underlying release decision.
-        if entry.get("status") in ("info","missing","unconfigured"):
+        from src.domain.joint_labels import is_report_notice
+        if is_report_notice(entry):
             gaps.append(entry)
         else:actionable.append(entry)
     for key,value in [("报告","MPA-DFM 制造评审报告"),("模式","简洁评审" if layout=="concise" else "详细位置图册"),
@@ -194,6 +197,12 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
                 _append(gap_sheet,[scope,row.get("rule") or row.get("check_key"),row.get("status") or row.get("phase"),row.get("note") or row.get("required_data")])
     elif gaps:
         _append(cover,["资料提示","未输出 %d 类；如需查看请勾选“检查范围与缺口”" % len(gaps)])
+    # Important data/registration conditions are not physical defect galleries.
+    # Always retain them even when optional gap sheets are not requested.
+    notices=[e for e in gaps if e.get("report_notice")]
+    if notices and not content["scope_gaps"]:
+        audit=_sheet(wb,"分析依据",["资料完整性项目","中文解释 / 本次情况"],[30,110])
+        for e in notices:_record(audit,[e.get("label"),e.get("description")])
     context=IssuePictureContext(pcb,smt);context_limit=MAX_REVIEW_IMAGES
     if content["manufacturing_bom"]:
         from src.adapters.bom_association_report import append_bom_associations

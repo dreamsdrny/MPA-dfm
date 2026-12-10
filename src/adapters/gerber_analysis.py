@@ -745,6 +745,28 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     result["error_count"] = sum(c.get("status") == "fail" for c in result["items"])
     result["warning_count"] = sum(c.get("status") == "warn_limit" for c in result["items"])
     result["geometry_coverage"] = bundle.get("geometry_coverage", [])
+    # Expose the reference checklist on the PCB route, not only the SMT route.
+    from src.domain.pcba_reference import CHECKS as PCBA_CHECKS
+    from src.domain.pcba_assembly import CHECKS as ASSEMBLY_CHECKS
+    checklist_keys={"pcba_"+key for key in PCBA_CHECKS} | {"assembly_"+key for key in ASSEMBLY_CHECKS}
+    for state in result["geometry_coverage"]:
+        if state.get("rule") not in checklist_keys:
+            continue
+        panel_missing = state["rule"] in ("pcba_panel_information", "assembly_panel_marks") and not state.get("checked")
+        discrepancy = state.get("finding_status") == "warn_limit"
+        if state.get("checked") and not discrepancy and not (state["rule"].startswith("assembly_") and state.get("missing")):
+            continue
+        status = "warn_limit" if panel_missing or discrepancy else "info"
+        message = state.get("note", "") + "；所需资料：" + state.get("required_data", "")
+        result["items"].append(dict(category="PCBA参考检查", item=state.get("label") or state["rule"],
+            field=state["rule"], status=status, design=None, capability=None, unit="", message=message,
+            source=label, source_detail=root, source_id=source_id, coordinate_frame_id=source_id))
+        issue = make_issue("PCBA-"+state["rule"], "PCBA参考检查", state.get("label") or state["rule"],
+            "中" if status == "warn_limit" else "低", message, status=status,
+            suggestion=state.get("required_data", "补充当前版本工艺资料后重新检查"))
+        issue.update(field=state["rule"], picture=False, source_id=source_id, coordinate_frame_id=source_id,
+                     coverage_state="缺数据" if status == "info" else "部分检查", decision_scope="review")
+        result.setdefault("issues", []).append(issue)
     result["geometry_requirements"] = bundle.get("geometry_requirements", [])
     result["geometry_data_source"] = bundle.get("geometry_data_source", "")
     result["geometry_executed"] = True

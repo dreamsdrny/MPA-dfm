@@ -172,3 +172,44 @@ def write_step_model_template(brd_path,step_path,path):
         staged=Path(folder)/target.name;staged.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
         publish_files([(staged,target)])
     return str(target)
+
+
+def write_pcba_reference_template(path, result=None):
+    """Blank requirements, hash-bound to the analyzed geometry when available."""
+    import json
+    from tempfile import TemporaryDirectory
+    from src.infrastructure.publication import publish_files
+    binding = next((r.get("geometry_sha256", "") for r in (result or {}).get("geometry_coverage", [])
+                    if r.get("rule") == "pcba_geometry_binding"), "")
+    data = dict(pcba_requirements=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
+        geometry_sha256=binding, source="", revision="", components=[], pads=[], bodies=[], shields=[],
+        laser_regions=[],thermal_pads=[],test_pads=[],traces=[],panel=None,silk_smd={},
+        complete=dict(holes=False,traces=False,test_pads=False)))
+    data["_instructions"] = [
+        "从当前来源分析结果导出模板；geometry_sha256绑定几何，仍需人工确认同版/毫米坐标对齐，再设alignment_confirmed:true。",
+        "components: refdes,side,confirmed:true,expected_package,source；可选outline用于定位。不得把MPN当封装。",
+        "pads: refdes,pin,side,confirmed:true,source；smd:true+expected_outline检查缺铜盘。",
+        "Gasket: min_width_mm,width_direction:[x,y]；后跟: heel_max_mm,lead_outline,toe_direction:[x,y]。均须真实Datasheet依据。",
+        "屏蔽罩焊盘: pads中role:shield；工艺证据仍需逐孔resin_filled/capped/process_source。",
+        "bodies: refdes,side,outline,spacing_mm,confirmed:true,source；shields: refdes,side,outline,reference_outline,max_offset_mm,reference_source,confirmed:true,source。",
+        "side为TOP/BOTTOM；不填假数据；当前PCB仍显示缺失项。通过工艺/对象配置导入后重新分析。",
+        "0.0.3: laser_regions需outline/min_size_mm/no_via/no_trace/test_clearance_mm；flatness_assessment:{confirmed,source,conforms}，无孔不证明表面平整。",
+        "thermal_pads需refdes/pin/side/ground_net/via_policy(required_open/required_filled_capped/forbidden)/min_via_diameter_mm；void_ratio_max用0..1；void_evidence:{method:xray,value,confirmed,source}。",
+        "test_pads需outline/net/measurement_basis(copper_edge或mask_opening_edge)/same_net_min_mm/different_net_min_mm；开窗口径需opening_outline；component_height_max_mm限定时，components要height_mm和height_source。",
+        "bodies可填写edge_min_mm检查本体到当前实际板框；spacing_mm是本体间距，均需confirmed/source。",
+        "panel:{is_panel,outline,assembly_sides,marks_complete,min_count,center_to_edge_mm,asymmetric_required,confirmed,source,marks:[{id,side,x_mm,y_mm,confirmed,source}]}；单板Mark不代替Panel。",
+        "silk_smd:{min_clearance_mm,confirmed,source}检查丝印到明确SMD铜盘；未配置限值时仅报实际重叠候选；不能用阻焊开窗替代铜盘。",
+        "complete仅在已确认完整清单时设true；hole_attributes逐孔ID可填kind:via/plated/resin_filled/capped/process_source；不凭Via名字猜孔径或塞孔工艺。"]
+    # Instructions live outside the options object and are not interpreted.
+    document = dict(geometry_options={"pcba_requirements": data["pcba_requirements"]}, instructions=data["_instructions"])
+    target = Path(path).resolve()
+    for source in (result or {}).get("input_fingerprints", []):
+        original = Path(source["path"]).resolve()
+        if target == original or original.is_dir() and target.is_relative_to(original):
+            raise ValueError("PCBA模板不能覆盖输入资料")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".pcba-template-", dir=target.parent) as temp:
+        staged = Path(temp)/target.name
+        staged.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+        publish_files([(staged, target)])
+    return str(target)
