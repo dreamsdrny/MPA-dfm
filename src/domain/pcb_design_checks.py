@@ -126,8 +126,8 @@ def scan_design_rule_checks(available, hole_records, outline, capability, layers
             covered("design_rule_budget", "incomplete", "候选预算耗尽", "提高扫描预算后重新分析")
         return not budget_exhausted
 
-    def report(film, point, label, field, actual, required, key, note, comparison="min", unit="mm", **attrs):
-        status = "fail" if key in explicit else "warn_limit"
+    def report(film, point, label, field, actual, required, key, note, comparison="min", unit="mm", confirmed=True, **attrs):
+        status = "fail" if key in explicit and confirmed else "warn_limit"
         emit(film, point, label, field, actual, required, status,
              note + ("；显式规则" if key in explicit else "；内部基线，非板厂硬性能力"),
              comparison=comparison, unit=unit, **provenance, **attrs)
@@ -245,13 +245,18 @@ def scan_design_rule_checks(available, hole_records, outline, capability, layers
                 start, end = hole.get("start_layer"), hole.get("end_layer")
                 if copper_index and start is not None and end is not None and not start <= copper_index <= end:
                     continue
+                # Actual filled/capped process evidence avoids repeating an
+                # unsupported "open hole drains solder" allegation for this pin.
+                if hole.get("resin_filled") is True and hole.get("capped") is True and hole.get("process_source"):
+                    continue
                 if hole["geometry"].intersection(pad["geometry"]).area > .002 ** 2:
                     report(available[pad["layer"]], hole["geometry"].representative_point(),
                            "SMD 焊盘上存在孔", "design_smd_pad_hole", 0, 0, "smd_pad_hole_review",
                            f"焊盘 {pad.get('id', '')}；孔索引 {hole['index']}；工艺 {hole.get('process') or '未声明'}；"
                            "需确认塞孔/盖孔/树脂填孔工艺，防止锡膏流失与虚焊", drill_source=drill["path"],
                             refdes=pad.get("refdes", ""), pin=pad.get("pin", ""), object_id=pad.get("id", ""),
-                            other_object_id=hole.get("id", hole["index"]),
+                             other_object_id=hole.get("id", hole["index"]),
+                             confirmed=bool(copper_index and start is not None and end is not None),
                             pad_geometry_wkb=pad["geometry"].wkb_hex, hole_geometry_wkb=hole["geometry"].wkb_hex,
                             measurement_basis="smd_pad_hole_intersection", start_layer=start, end_layer=end)
     covered("design_smd_pad_hole", "measured" if hole_checked and not hole_missing and pad_complete else

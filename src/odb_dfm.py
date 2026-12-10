@@ -71,6 +71,18 @@ def _analyze_odb(path, step=None, object_rules=None, scan_limits=None, preview_p
                        pin=feature.get("pin", ""), source=row["source"],
                        smd=attrs.get(".smd") in (True, "1"), mask_policy="required")
             if feature.get("refdes") and str(attrs.get(".pad_usage", "0")) == "0":
+                # FID connection + original pin kind establish ownership. A
+                # nearby or same-net via is not proof this is the pin's barrel.
+                if not obj["smd"]:
+                    from shapely.ops import unary_union
+                    own=[]
+                    for drill,hole in native_holes.get(feature.get("connection_id"),[]):
+                        kind=str(hole.get("attributes",{}).get(".drill", "")).lower()
+                        index=row["copper_index"]
+                        if (feature.get("kind")=="TOP" and kind=="plated" and drill.get("start_layer") is not None
+                                and drill.get("end_layer") is not None and drill["start_layer"]<=index<=drill["end_layer"]):
+                            own.append(from_wkb(hole["geometry_wkb"]))
+                    if own:obj["own_plated_hole_geometry"]=unary_union(own)
                 pads.append(obj)
             elif feature.get("kind") == "VIA" or str(attrs.get(".pad_usage")) == "1":
                 holes = native_holes.get(feature.get("connection_id"), [])

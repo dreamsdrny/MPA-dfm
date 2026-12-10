@@ -47,6 +47,11 @@ def scan_object_checks(films, pads, vias, limits, overrides=None, complete=False
             return
         a, b = a or {}, b or {}
         p = shape if isinstance(shape, Point) else shape.representative_point()
+        evidence=[]
+        for obj in (a,b):
+            if obj.get("geometry") is not None:
+                evidence.append(dict(role="smd_pad",geometry_wkb=obj["geometry"].wkb_hex,
+                    refdes=obj.get("refdes",""),pin=str(obj.get("pin",""))))
         checks.append(dict(item=label, field=field, measured=round(float(actual), 6), capability=required,
                            status=status, severity="高" if status == "fail" else "中", unit=unit,
                            x_mm=round(p.x, 6), y_mm=round(p.y, 6), layer=film["role"], source=film["path"],
@@ -54,8 +59,9 @@ def scan_object_checks(films, pads, vias, limits, overrides=None, complete=False
                            other_refdes=b.get("refdes", ""), pin=a.get("pin", ""), other_pin=b.get("pin", ""),
                            net=a.get("net", ""), other_net=b.get("net", ""), padstack=a.get("id", ""),
                             object_id=a.get("id", ""), other_object_id=b.get("id", ""),
-                            rule_source=rule_file, rule_sha256=effective_sha256,
-                            note=note + "；轮廓距离判定带 ±0.004mm"))
+                             rule_source=rule_file, rule_sha256=effective_sha256,
+                             evidence_geometry=evidence, mask_policy=a.get("mask_policy"),
+                             note=note + "；轮廓距离判定带 ±0.004mm"))
 
     def covered(rule, checked, missing, need):
         coverage.append(dict(rule=rule, status="measured" if checked and not missing and complete else
@@ -134,6 +140,11 @@ def scan_object_checks(films, pads, vias, limits, overrides=None, complete=False
             window = box(x0-margin, y0-margin, x1+margin, y1+margin)
             opening = unary_union([openings[int(j)].intersection(window) for j in mtree.query(window)])
             uncovered = shape.difference(opening.buffer(.002))
+            # A THT pin's own explicitly identified plated barrel is not a
+            # solderable copper surface and may legitimately have no aperture.
+            # Never subtract unrelated holes or guess from a nearby via center.
+            if pad.get("smd") is False and pad.get("own_plated_hole_geometry") is not None:
+                uncovered=uncovered.difference(pad["own_plated_hole_geometry"].buffer(.002))
             if not uncovered.is_empty and uncovered.area > .002 ** 2:
                 is_open = pad["mask_policy"] == "open"
                 if is_open or pad["mask_policy"] == "required" or opening.intersection(shape).area <= .002 ** 2:

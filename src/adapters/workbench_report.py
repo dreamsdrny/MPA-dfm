@@ -217,7 +217,7 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
             raise ValueError("PCB 与 SMT 结果来自不同版本的 BRD，不能合并")
     board_meta = board_meta or {}
     report_layout=board_meta.get("report_layout","engineering")
-    if report_layout not in ("concise","detailed","engineering"):raise ValueError("未知报告布局")
+    if report_layout not in ("pin","concise","detailed","engineering"):raise ValueError("未知报告布局")
     # CSV/JSON/TXT are complete data snapshots: the content selection (including
     # hiding low-priority findings) is a presentation option for Excel/HTML only.
     # Filtering before the format branch silently contradicted that contract.
@@ -259,15 +259,15 @@ def export_report(kind, path, pcb=None, smt=None, board_meta=None):
             report_pcb, report_smt = pcb, smt
             # delivery_v3 owns filtering and its hidden/gap counters. Filtering
             # here first would erase the evidence needed by the slim Main.
-            delivery_review=board_meta.get("report_style")=="delivery_v3" and report_layout in ("concise","detailed")
+            delivery_review=(board_meta.get("report_style")=="delivery_v3" and report_layout in ("concise","detailed")) or report_layout=="pin"
             if ext in (".xlsx", ".html") and board_meta.get("hide_low_priority") and not delivery_review:
                 report_pcb, report_smt = filter_report_priority(
                     pcb, smt, board_meta.get("report_keep_low_priority"))
-            if report_layout in ("concise","detailed"):
+            if report_layout in ("pin","concise","detailed"):
                 from src.adapters.review_report import build_review_workbook
                 book=build_review_workbook(kind,report_pcb,report_smt,board_meta)
                 from src.adapters.pcb_joint_report import append_joint_sheets
-                append_joint_sheets(book, report_pcb)
+                if report_layout!="pin":append_joint_sheets(book, report_pcb)
                 try:format_workbook(book).save(workbook)
                 finally:book.close()
             elif kind == "smt":

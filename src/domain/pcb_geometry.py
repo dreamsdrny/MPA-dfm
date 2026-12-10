@@ -171,6 +171,7 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
     mask_limit = _limit(options, "pad_to_mask_clearance_mm")
     pad_checked = pad_missing = contacts = 0
     seen, net_contacts = set(), {}
+    verified_pads = []
     mask_indices = {}
     for role in ("mask_top", "mask_bottom"):
         if role in available:
@@ -206,6 +207,7 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
             pad_missing += 1
             errors.append(f"焊盘 {ident}/L{index}: 轮廓与最终铜箔不一致，检查版本/极性/坐标，未判定")
             continue
+        verified_pads.append(obj)
         if obj.get("net"):
             for j in tree.query(shape, predicate="intersects"):
                 contacts += 1
@@ -263,7 +265,7 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
     # New object rules use exact copper polygons, not pad bounding boxes or paste.
     from src.domain.pcb_objects import scan_object_checks
     objects = []
-    for obj in pads if aligned else []:
+    for obj in verified_pads:
         layer = next((film["role"] for index, (film, _, _) in indexed.items()
                       if index == obj["layer"]), None)
         if layer:
@@ -331,17 +333,18 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
                 "逐过孔有效 id/正整数 layer/铜盘轮廓 + 对应最终铜层 + 明确毫米坐标对齐",
                 checked=len(vias), missing=via_missing)
     extra = scan_object_checks(available, objects, vias, limits, options.get("object_rules"),
-                               complete=pad_data.get("complete") is True and not via_missing, rule_bundle=object_rule_bundle)
+                                complete=pad_data.get("complete") is True and not via_missing and len(verified_pads)==len(pads), rule_bundle=object_rule_bundle)
     for row in extra["checks"]:
         emit(available[row["layer"]], Point(row["x_mm"], row["y_mm"]), row["item"], row["field"],
              row["measured"], row["capability"], row["status"], row["note"], unit=row["unit"],
              **{key: row[key] for key in ("refdes", "other_refdes", "pin", "other_pin", "net", "other_net",
-                                         "object_id", "other_object_id", "padstack", "rule_source", "rule_sha256")})
+                                          "object_id", "other_object_id", "padstack", "rule_source", "rule_sha256",
+                                          "evidence_geometry", "mask_policy")})
     coverage.extend(extra["coverage"])
     errors.extend(extra["errors"])
     # Internal design rules (pcb_design_rules.yaml) run by default for every factory.
     from src.domain.pcb_design_checks import scan_design_rule_checks
     scan_design_rule_checks(available, hole_records, outline, capability, layers, options, limits,
                             emit, pairs, coverage, errors, design_rule_bundle=design_rule_bundle,
-                            pads=objects, pad_complete=pad_data.get("complete") is True,
+                            pads=objects, pad_complete=pad_data.get("complete") is True and len(verified_pads)==len(pads),
                             object_pad_spacing_active=object_rule_bundle[0].get("pad_to_pad_mm") is not None)

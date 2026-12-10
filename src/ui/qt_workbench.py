@@ -1218,6 +1218,8 @@ class QtWorkbench(QMainWindow):
         report_layout.addItem("简洁评审：总览＋全部位置表＋每类代表双图","concise")
         report_layout.addItem("详细评审：全部位置表＋逐位置定位/细节图","detailed")
         report_layout.addItem("工程审计：原完整能力/来源与可选Sheet","engineering")
+        report_layout.addItem("Pin引脚问题：明确位号/Pin＋独立复核表＋局部证据","pin")
+        report_layout.setCurrentIndex(report_layout.findData("pin"))
         layout.addWidget(report_layout)
         tabs=QTabWidget();layout.addWidget(tabs,1)
 
@@ -1273,7 +1275,9 @@ class QtWorkbench(QMainWindow):
         report_layout.currentIndexChanged.connect(sync_sheet_tab)
         sync_low_tab();sync_sheet_tab()
 
-        note=QLabel("低优先级（低 / Info）默认不输出；可在“低优先级单项”页勾选要保留的条目。"
+        note=QLabel("默认Pin引脚报告：仅明确位号/Pin进入问题表；候选单列待复核，不按最近器件猜Pin。"
+                    "无Pin的全板检查/资料提示归分析依据；工程审计与JSON仍保留全部原始记录。\n"
+                    "低优先级（低 / Info）默认不输出；可在“低优先级单项”页勾选要保留的条目。"
                     "问题明细关闭后 Issue summary 保留但不出 Issue 页。\n"
                     "评审版默认只输出所选内容；工程审计版仍输出全部能力/来源页，但问题/明细/IPC/BOM/坐标/清单按所选内容（Info 页始终移除）。\n"
                     "Excel/HTML 应用内容选择；CSV/TXT/JSON 仍为完整快照。图片预算200张，未出图位置明确标注。")

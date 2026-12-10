@@ -56,6 +56,8 @@ def consolidate_report_families(entries):
             for name in ("source_id", "coordinate_frame_id", "coordinate_system", "source", "layer", "unit", "rule_id", "limit_id", "rule_sha256", "field", "decision_scope", "measurement_basis"):
                 if not row.get(name) and entry.get(name):
                     row[name] = entry[name]
+            if "status" not in row and entry.get("members"):
+                row["member_status_inherited"]=True
             row.setdefault("status", entry.get("status"))
             row.setdefault("required", row.get("applied_limit", row.get("capability",
                 entry.get("required", entry.get("capability")))))

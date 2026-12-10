@@ -135,6 +135,9 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
     if kind not in ("pcb","smt","dfm"):raise ValueError("未知评审报告类型")
     if kind in ("pcb","dfm") and not pcb:raise ValueError("缺少PCB分析结果")
     if kind in ("smt","dfm") and not smt:raise ValueError("缺少SMT分析结果")
+    if (board_meta or {}).get("report_layout")=="pin":
+        from src.adapters.pin_report import build_pin_workbook
+        return build_pin_workbook(kind,pcb,smt,board_meta)
     if (board_meta or {}).get("report_style") in ("delivery_v2","delivery_v3"):
         from src.adapters.delivery_report import build_delivery_workbook
         return build_delivery_workbook(kind,pcb,smt,board_meta)
