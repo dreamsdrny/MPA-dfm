@@ -158,13 +158,14 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
         summary=summary_sheet(wb) if revised else _sheet(wb,"Issue summary",["序号","问题类别 / 点击跳转","Layout 局部图","问题解析 / 建议","位号数 / 记录数","严重度 / 状态","全部位号","层 / 面","跳转"],
             [8,32,40,64,14,20,32,20,18])
         summary._report_header_row=1;summary.sheet_view.showGridLines=False
-    image_count=0
+    image_count=0;solution_links=[]
     for number,entry in enumerate(entries,1):
         checkpoint();members=_members(entry);name=f"Issue{number}"
         reasons=_category_description(entry)
         suggestion,closing=advice(entry)
         if summary is not None and revised:
             summary_row(summary,number,entry,summary_description(entry),suggestion,content["issue_details"])
+            solution_links.append((summary,number+1,5,entry))
         if summary is not None and not revised:
             short=reasons if len(reasons)<=300 else reasons[:300]+"…（全部原因见Issue明细）"
             _append(summary,[number,f"{entry.get('scope')} · {entry.get('label')}","",short+"\n建议："+str(entry.get("suggestion") or "核对来源与设计意图"),
@@ -295,6 +296,9 @@ def build_delivery_workbook(kind,pcb=None,smt=None,board_meta=None):
         if summary is not None and not entries:
             _append(summary,[0,"当前筛选无问题类别","","未输出不代表未检查范围通过；资料缺口见分析依据。","补齐资料、核对筛选范围后重新分析。",0,"未判定","待评审",""])
     from src.adapters.review_report import _text
+    if meta.get('solution_guides'):
+        from src.adapters.solution_report import append_solution_guides,append_test_measurements
+        append_solution_guides(wb,solution_links);append_test_measurements(wb,pcb,smt)
     for ws in wb:
         for cells in ws:
             for cell in cells:

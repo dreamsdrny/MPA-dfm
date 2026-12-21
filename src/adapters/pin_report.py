@@ -27,7 +27,7 @@ def build_pin_workbook(kind,pcb=None,smt=None,board_meta=None):
         ("同Pin同问题合并位置",data["grouped_observations"]),
         ("报告口径","必须有明确位号和Pin，不按最近坐标猜身份；主表与复核候选分开。未列入主表不等于通过，原分析结论/原始快照不变。"),
         ("图片口径","仅同源局部实测图；不为资料提示重复生成全板框，不生成虚构改善图。")):_append(cover,[key,value])
-    context=IssuePictureContext(pcb,smt);pictures=0;witness_rows=[]
+    context=IssuePictureContext(pcb,smt);pictures=0;witness_rows=[];solution_links=[]
     for title,rows in (("Pin问题清单",data["confirmed"]),("Pin待复核",data["candidates"])):
         ws=_sheet(wb,title,list(HEADERS),[7,15,12,30,23,19,14,16,10,14,14,20,42,80,65])
         ws.freeze_panes="D2"
@@ -47,6 +47,8 @@ def build_pin_workbook(kind,pcb=None,smt=None,board_meta=None):
                 "\n来源ID："+str(row.get("source_id"))+"\n坐标系："+str(row.get("coordinate_frame_id"))+"\n限值ID："+str(row.get("limit_id")),"EQ")
             if row.get("picture") is False or not finite(row.get("x_mm")) or not finite(row.get("y_mm")):
                 ws.cell(line,13,"无可靠同源图形/坐标，不生成伪图")
+            elif meta.get('solution_guides'):
+                ws.cell(line,13,'点击问题名称查看同源截图 / 具体证据')
             elif content["issue_details"] and pictures<40:
                 stream,note=_render(context,dict(row,scope=row.get("scope") or "PCB"),"detail",(1000,600))
                 if stream:
@@ -56,6 +58,7 @@ def build_pin_workbook(kind,pcb=None,smt=None,board_meta=None):
             else:ws.cell(line,13,"图片未选择输出" if not content["issue_details"] else "图片预算已满，Pin/坐标与完整依据保留")
             for observation in row.get("observations",[row]):
                 witness_rows.append((title,line,row,observation))
+            solution_links.append((ws,line,4,row))
         ws.auto_filter.ref=ws.dimensions
         if not rows:_append(ws,["无记录","当前未取得此类明确Pin记录；不表示全板已通过，其它范围见分析依据"])
     if any(row.get("observation_count",1)>1 for _,_,row,_ in witness_rows):
@@ -88,6 +91,25 @@ def build_pin_workbook(kind,pcb=None,smt=None,board_meta=None):
             key=(source.get("path"),source.get("sha256"))
             if key not in seen:_record(audit,[scope,"输入快照",str(key[0])+"\nSHA-256 "+str(key[1])]);seen.add(key)
     _append(cover,["图片数",pictures])
+    from src.adapters.solution_report import append_solution_guides,append_test_measurements,append_problem_evidence
+    if meta.get('solution_guides'):
+        identified=[r for r in data['other'] if r.get('original_status') in ('fail','warn_limit','review') and
+            (r.get('field','').startswith(('assembly_','pcba_')) or r.get('field') in ('reference_designator','test_under_body')) and
+            r.get('refdes') and finite(r.get('x_mm')) and finite(r.get('y_mm'))]
+        if identified:
+            nonpin=_sheet(wb,'装配对象问题',['序号','位号 / 对象','问题','原状态','X mm','Y mm','实测','要求','单位','具体依据 / 工艺方案'],[7,25,38,18,16,16,16,16,12,100])
+            seen=set()
+            for row in identified:
+                key=(row.get('field'),row.get('refdes'),row.get('other_refdes'),row.get('other_object_id'),row.get('x_mm'),row.get('y_mm'),row.get('source_id'),row.get('original_status'))
+                if key in seen:continue
+                seen.add(key);line=nonpin.max_row+1
+                _record(nonpin,[len(seen),row.get('refdes'),row.get('finding_label'),row.get('original_status'),row.get('x_mm'),row.get('y_mm'),row.get('measured'),row.get('required'),row.get('unit'),row.get('reason')])
+                solution_links.append((nonpin,line,3,row))
+        if solution_links:
+            append_problem_evidence(wb,solution_links,context)
+            guides=[(sheet,line,14 if sheet.title.startswith('Pin') else 10,row) for sheet,line,_,row in solution_links]
+            append_solution_guides(wb,guides)
+    if meta.get('solution_guides'):append_test_measurements(wb,pcb,smt)
     for title in [s.title for s in wb if s.title!="Main"]:
         _append(cover,[title,"点击打开"]);cover.cell(cover.max_row,2).hyperlink=f"#'{title}'!A1"
     from src.adapters.pcb_report import _sanitize_workbook

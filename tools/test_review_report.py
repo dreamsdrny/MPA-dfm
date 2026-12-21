@@ -175,7 +175,7 @@ def test_review_export_rejects_changed_source_before_writing(tmp_path):
     assert not target.exists()
 
 
-def test_qt_export_defaults_to_concise_and_keeps_engineering_choice(tmp_path):
+def test_qt_export_defaults_to_pin_and_keeps_existing_layout_choices(tmp_path):
     from PySide6.QtWidgets import QApplication,QComboBox,QDialog
     from src.ui.qt_workbench import QtWorkbench,CheckListWidget
     from tools.test_deep_manufacturing_qt import wait
@@ -184,8 +184,9 @@ def test_qt_export_defaults_to_concise_and_keeps_engineering_choice(tmp_path):
     errors=[];window._error=errors.append;captured=[]
     def choose(dialog):
         layouts=next(combo for combo in dialog.findChildren(QComboBox) if combo.findData("concise")>=0)
-        assert layouts.currentData()=="concise"
-        assert [layouts.itemData(i) for i in range(layouts.count())]==["concise","detailed","engineering"]
+        assert layouts.currentData()=="pin"
+        assert [layouts.itemData(i) for i in range(layouts.count())]==["concise","detailed","engineering","pin"]
+        assert all(layouts.findData(name)>=0 for name in ("concise","detailed","engineering"))
         lists=dialog.findChildren(CheckListWidget)
         content=next(view for view in lists if view.count()==9)
         labels=[content.item(i).text() for i in range(content.count())]
@@ -201,7 +202,7 @@ def test_qt_export_defaults_to_concise_and_keeps_engineering_choice(tmp_path):
              patch("src.ui.qt_workbench.QFileDialog.getSaveFileName",return_value=(str(tmp_path/"review.xlsx"),"")),\
              patch("src.application.reports.export_report",side_effect=export):
             window.export_report();wait(app,lambda:not window.tasks.pending)
-        assert not errors and captured[0]["report_layout"]=="concise"
+        assert not errors and captured[0]["report_layout"]=="pin"
     finally:window.close();app.processEvents()
 
 def content_fixture():

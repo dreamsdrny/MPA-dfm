@@ -82,7 +82,7 @@ def pin_findings(entries, geometry_sources=None):
             # Unknown threshold/intent/coordinate evidence is NOT upgraded by the
             # parent group's worst status. Original per-record status always wins.
             owner_valid=True
-            if geometry_sources:
+            if geometry_sources and row.get('picture_owner')!='native_smt' and row.get('scope')!='SMT':
                 owner=geometry_sources.get(row.get("source_id"),{})
                 owner_valid=bool(owner) and owner.get("coordinate_frame_id")==row.get("coordinate_frame_id")
             confirmed=status=="fail" and numeric and located and bool(text(row.get("source"))) and not reference and owner_valid

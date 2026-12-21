@@ -14,7 +14,8 @@ FIELDS = {"gerber_silk_mask": "丝印到阻焊开窗", "silkscreen_to_mask": "�
     "pcba_missing_pad": "SMT焊盘缺失", "pcba_colay": "Co-lay共焊盘与方向风险",
     "assembly_laser_design":"二维码镭射框设计", "assembly_thermal_ground_pad":"散热接地焊盘焊接风险",
     "assembly_component_edge":"零件距离板边过近", "assembly_test_pad_clearance":"测试点盘到器件焊盘边沿间距",
-    "assembly_panel_marks":"Panel板Mark点信息", "assembly_silk_smd":"丝印到SMD焊盘间距"}
+    "assembly_panel_marks":"Panel板Mark点信息", "assembly_silk_smd":"丝印到SMD焊盘间距",
+    "smd_paste_coverage":"SMD焊盘锡膏覆盖"}
 
 
 def consolidate_report_families(entries):
@@ -84,13 +85,22 @@ def consolidate_report_families(entries):
             unique.setdefault(value_key(row), row)
         group["members"] = list(unique.values())
         group["repeated_records"] = original_count - len(group["members"])
-        group.update(count=len(group["members"]), record_count=len(group["members"]),
-            layer=" / ".join(group["family_layers"]),
-            description=f"{group['summary_family']}：同类问题仅汇总一次；{len(group['members'])}条原始记录，"
+        notice = group.get("report_notice") is True or group.get("status") in ("info", "missing", "unconfigured")
+        if notice:
+            # A data gap/observation already carries its own accurate record
+            # count and examples; do not replace it with "1条原始记录" just
+            # because its members have no coordinates.
+            description = str(group.get("description") or "")
+        else:
+            description = (f"{group['summary_family']}：同类问题仅汇总一次；{len(group['members'])}条原始记录，"
                 f"涉及{len(group['family_layers'])}个层/面、{len(group['family_sources'])}个来源。全部层面、坐标、来源、限值和原状态见本Issue页。"
                 "同坐标的不同来源记录保留，不代表可叠加或已证明同版。"
                 + (f"完全相同的重复记录折叠{group['repeated_records']}条；原始完整快照未改动。" if group["repeated_records"] else ""))
-        if group.get("report_notice") or group.get("status") in ("info", "missing", "unconfigured"):
+        group.update(count=len(group["members"]) if not notice else max(len(group["members"]), group.get("count", 0)),
+            record_count=len(group["members"]), layer=" / ".join(group["family_layers"]),
+            description=description)
+        if notice:
             reasons = list(dict.fromkeys(str(row.get("reason") or row.get("note") or "未提供依据") for row in group["members"]))
-            group["description"] += "\n" + "\n".join(reasons)
+            if reasons:
+                group["description"] += "\n" + "\n".join(reasons)
     return output

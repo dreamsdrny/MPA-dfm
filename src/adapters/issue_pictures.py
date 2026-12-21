@@ -96,6 +96,9 @@ class IssuePictureContext:
         return self.cache[path]
 
     def _layers(self, entry):
+        if entry.get('picture_owner')=='pcb_source' and self.smt.get('picture_pcb_sources'):
+            context=IssuePictureContext(self.smt['picture_pcb_sources'])
+            return context._layers(dict(entry,scope='PCB'))
         from src.adapters.gerber_analysis import identify_layer
         from src.adapters.report_geometry import select_picture_layers
         target = str(entry.get("layer", "")).lower()
@@ -195,6 +198,8 @@ class IssuePictureContext:
         if not geometry and entry["scope"] == "PCB":
             geometry = (self.pcb.get("native_extraction") or {}).get("objects", {})
         use_objects = bool(geometry) and (geometry.get("alignment_confirmed") is True or entry["scope"] == "PCB" and entry.get("coordinate_system") == "brd")
+        if entry.get('picture_owner')=='pcb_source':
+            geometry={};use_objects=False  # Never overlay native BRD objects on an independent CAM owner.
         hole_pair = entry.get("hole_pair", []) if entry.get("measurement_basis") == "round_hole_wall" else []
         if hole_pair and entry["scope"] == "PCB":
             owner = self.pcb.get("geometry_sources", {}).get(entry.get("source_id"), {})
@@ -209,7 +214,7 @@ class IssuePictureContext:
         pad_hole = []
         evidence_shapes = []
         evidence_labels = {}
-        if layers and entry["scope"] == "PCB":
+        if layers or entry['scope']=='SMT' and use_objects:
             from shapely import from_wkb
             for record in entry.get("evidence_geometry", []):
                 shape=from_wkb(record["geometry_wkb"])
@@ -220,7 +225,7 @@ class IssuePictureContext:
         if entry.get("pad_geometry_wkb") and entry.get("hole_geometry_wkb"):
             # These are exact scan witnesses in this finding's coordinate owner.
             # A valid owner/frame and matching layer are required above.
-            if layers and entry["scope"] == "PCB":
+            if layers or entry['scope']=='SMT' and use_objects:
                 from shapely import from_wkb
                 pad_hole = [from_wkb(entry[key]) for key in ("pad_geometry_wkb", "hole_geometry_wkb")]
         width,height=size or (PICTURE_WIDTH,PICTURE_HEIGHT)

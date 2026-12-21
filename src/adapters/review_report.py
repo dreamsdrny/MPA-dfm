@@ -79,7 +79,16 @@ def review_entries(pcb=None,smt=None):
             from src.domain.joint_labels import explain_joint_entry
             explain_joint_entry(entry)
             entries.append(entry)
-    if smt:entries.extend(smt_entries(smt))
+    if smt:
+        report_smt=deepcopy(smt)
+        if pcb:
+            # One current-source finding may be consumed by PCB and SMT. It is
+            # still one physical evidence record, not two report defects. Only
+            # exact IDs + owner/frame match; never collapse by XY/refdes alone.
+            represented={(r.get('finding_id'),r.get('source_id'),r.get('coordinate_frame_id')) for r in pcb.get('problem_locations',[]) if r.get('finding_id')}
+            report_smt['assembly_findings']=[r for r in smt.get('assembly_findings',[]) if not (
+                r.get('picture_owner')=='pcb_source' and (r.get('finding_id'),r.get('source_id'),r.get('coordinate_frame_id')) in represented)]
+        entries.extend(smt_entries(report_smt))
     # Unrepresented SMT supplementary findings must not disappear from review.
     if smt:
         for finding in smt.get("supplement_findings",[]):
@@ -152,16 +161,22 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
     verdict=combined_verdict(pcb,smt) if kind=="dfm" else (pcb or smt or {}).get("verdict","未完成")
     entries=review_entries(pcb,smt)
     keep=keep_keys(meta.get("report_keep_low_priority"))
+    from src.domain.joint_labels import is_report_notice
+    # Data/observation notices are not low-priority defects. Keep them in the
+    # analysis-basis sheet even when the user hides low-priority findings;
+    # otherwise an IPC observation or a missing-metadata gap silently vanishes.
     hidden_low=[];kept_low=[]
     if not content["low_priority"]:
-        hidden_low=[entry for entry in entries if is_low_priority(entry) and report_keep_key(entry) not in keep]
-        kept_low=[entry for entry in entries if is_low_priority(entry) and report_keep_key(entry) in keep]
-        entries=[entry for entry in entries if not is_low_priority(entry) or report_keep_key(entry) in keep]
+        hidden_low=[entry for entry in entries if is_low_priority(entry)
+                    and not is_report_notice(entry) and report_keep_key(entry) not in keep]
+        kept_low=[entry for entry in entries if is_low_priority(entry)
+                  and not is_report_notice(entry) and report_keep_key(entry) in keep]
+        entries=[entry for entry in entries if not is_low_priority(entry)
+                 or is_report_notice(entry) or report_keep_key(entry) in keep]
     gaps=[];actionable=[]
     for entry in entries:
         # Keep parameter/missing-data notices out of the picture-heavy queue,
         # but never hide them or change the underlying release decision.
-        from src.domain.joint_labels import is_report_notice
         if is_report_notice(entry):
             gaps.append(entry)
         else:actionable.append(entry)
@@ -202,7 +217,7 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
         _append(cover,["资料提示","未输出 %d 类；如需查看请勾选“检查范围与缺口”" % len(gaps)])
     # Important data/registration conditions are not physical defect galleries.
     # Always retain them even when optional gap sheets are not requested.
-    notices=[e for e in gaps if e.get("report_notice")]
+    notices=[e for e in gaps if e.get("report_notice") is True]
     if notices and not content["scope_gaps"]:
         audit=_sheet(wb,"分析依据",["资料完整性项目","中文解释 / 本次情况"],[30,110])
         for e in notices:_record(audit,[e.get("label"),e.get("description")])
@@ -287,6 +302,19 @@ def build_review_workbook(kind,pcb=None,smt=None,board_meta=None):
             # empty second page. Only subsequent detailed galleries force breaks.
             if gallery_index>1:detail.row_breaks.append(Break(id=header-1))
         if layout=="concise" and len(members)>1:_append(detail,["简洁模式",f"本类其余 {len(members)-1} 个位置已完整列在表格；选择详细模式可生成逐位置双图"])
+    hole_rows=(pcb or {}).get("hole_type_summary") or []
+    if hole_rows:
+        from src.domain.hole_types import hole_type_label
+        page=_sheet(wb,"孔类型与信号连接",["对象","孔型","起始层","结束层","钻孔/刀具 mm","数量","网络","焊盘栈"],[10,10,10,10,14,9,30,30])
+        _append(page,["说明","按BRD对象START_LAYER_NAME/END_LAYER_NAME分类；通孔=L1–LN，盲孔=一端到外层，埋孔=两端均在内层；网络来自对象NET_NAME，不按孔径猜孔型。未放置的VIA_LIST焊盘栈定义不计入本表。"])
+        for row in hole_rows:
+            start=row.get("start_layer");end=row.get("end_layer")
+            _append(page,[{"via":"过孔","pin":"插件孔/引脚","hole":"孔"}.get(row.get("object_kind"),row.get("object_kind")),
+                hole_type_label(row.get("hole_type")),
+                f"L{start}" if isinstance(start,int) else "未获取",
+                f"L{end}" if isinstance(end,int) else "未获取",
+                finite(row.get("diameter_mm")),int(row.get("count") or 0),row.get("net") or "未获取",
+                "、".join(row.get("padstacks") or [])])
     if summary is not None and not actionable:
         _append(summary,[0,"本报告未输出问题","",
                          ("按报告内容选择，低优先级（低 / Info）问题默认不输出；原始分析仍有 %d 类，如需查看请勾选该选项。"

@@ -184,7 +184,8 @@ def write_pcba_reference_template(path, result=None):
     data = dict(pcba_requirements=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=False,
         geometry_sha256=binding, source="", revision="", components=[], pads=[], bodies=[], shields=[],
         laser_regions=[],thermal_pads=[],test_pads=[],traces=[],panel=None,silk_smd={},
-        complete=dict(holes=False,traces=False,test_pads=False)))
+        white_oil_regions=[],silkscreen_inventory=dict(confirmed=False,source='',complete=dict(TOP=False,BOTTOM=False),records=[]),
+        paste_via_policy={},complete=dict(holes=False,traces=False,test_pads=False)))
     data["_instructions"] = [
         "从当前来源分析结果导出模板；geometry_sha256绑定几何，仍需人工确认同版/毫米坐标对齐，再设alignment_confirmed:true。",
         "components: refdes,side,confirmed:true,expected_package,source；可选outline用于定位。不得把MPN当封装。",
@@ -200,6 +201,19 @@ def write_pcba_reference_template(path, result=None):
         "panel:{is_panel,outline,assembly_sides,marks_complete,min_count,center_to_edge_mm,asymmetric_required,confirmed,source,marks:[{id,side,x_mm,y_mm,confirmed,source}]}；单板Mark不代替Panel。",
         "silk_smd:{min_clearance_mm,confirmed,source}检查丝印到明确SMD铜盘；未配置限值时仅报实际重叠候选；不能用阻焊开窗替代铜盘。",
         "complete仅在已确认完整清单时设true；hole_attributes逐孔ID可填kind:via/plated/resin_filled/capped/process_source；不凭Via名字猜孔径或塞孔工艺。"]
+    data['_instructions'] += [
+        '0.0.4: test_pads.min_contact_mm逐点审核实际开窗铜的保守可接触直径；所有点的通过/失败/缺资料列于测试点尺寸审核。',
+        '0.0.5: 层数参考范围通过改为资料提示；BRD孔壁约束只保留一条“约束设置/需复核”；joint_ipc_unconnected/joint_pad_copper/joint_hole_process的review记录聚合为分析依据观察项；Excellon精确刀具直径按刀具聚合，不再按每孔重复。',
+        '0.0.6: 按BRD对象START_LAYER_NAME/END_LAYER_NAME区分通孔L1-LN、盲孔一端到外层、埋孔两端内层；新增“孔类型与信号连接”表，按孔型/跨层/刀具/网络汇总；VIA_LIST焊盘栈定义不当作已放置过孔。',
+        '0.0.7: evan_holes.csv 补写 IS_THROUGH 与 HOLE_TYPE（through/blind/buried），不再输出空字段；孔型仍以对象起止层为准。',
+        '0.0.8: 修复导出的 HOLE_TYPE 在回读时被历史 VIA/PIN 兼容逻辑丢弃；显式 through/blind/buried 现在参与孔型判定，冲突值保持 unknown；层数缺失时用层名数补齐。',
+        '0.0.9: 独立 Gerber 分析默认不读取/不要求 Excellon；未提供钻孔时钻孔覆盖记为 not_applicable，钻孔能力占位不进入报告；仅显式 drill_directory/drills 或 drill_checks=true 才执行。BRD原生NC和显式钻孔仍保留检查。',
+        '0.1.0: 新增SMD焊盘锡膏覆盖检查 smd_paste_coverage；按同面最终锡膏与SMD铜盘面积覆盖比例，未配置阈值只出复核候选，smd_paste_coverage_min配置后才按不符合。',
+        '0.1.1: assembly_rules 模板补上 smd_paste_coverage_min 空位，保证导出的模板与校验字段一致；规则行为不变。',
+        'components可填silkscreen_required/dnp/outline或x_mm/y_mm；silkscreen_inventory:{confirmed,source,complete:{TOP,BOTTOM},records:[{text,side,confirmed}]}，Gerber描画不等于完整文字。',
+        'white_oil_regions:[{id,side,process:white_oil,outline,min_clearance_mm,confirmed,source}]，同面本体bodies和真实traces分别检查，不凭白色矩形猜用途。',
+        'pads可填width_min_mm/width_max_mm/length_min_mm/length_max_mm及width_direction；paste_via_policy:{forbidden,confirmed,source}需当前批准策略。']
+    data['_instructions'].append('pads.via_in_pad_policy可为review/forbidden/filled_capped_only；当前位号Pin批准策略，不与thermal_pads.required_open混用。')
     # Instructions live outside the options object and are not interpreted.
     document = dict(geometry_options={"pcba_requirements": data["pcba_requirements"]}, instructions=data["_instructions"])
     target = Path(path).resolve()
