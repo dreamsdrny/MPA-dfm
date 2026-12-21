@@ -45,6 +45,7 @@
     "smd_pin_spacing_mm": null,
     "smd_mask_margin_mm": null,
     "smd_mask_bridge_mm": null,
+    "smd_paste_coverage_min": null,
     "panel_mark_count_min": null,
     "panel_mark_edge_mm": null,
     "laser_frame_min_mm": null,

@@ -14,7 +14,9 @@ def save_diagnostic(path,result):
 def third_party_notices():
     from src.adapters.pcb_configuration import configuration_root
     root=configuration_root().parent
-    return read_bounded(root/"THIRD_PARTY_NOTICES.txt",1024*1024).decode("utf-8")
+    if (root/"THIRD_PARTY_NOTICES.txt").is_file():return read_bounded(root/"THIRD_PARTY_NOTICES.txt",8*1024*1024).decode("utf-8")
+    from src.application.release_notices import notices_text
+    return notices_text()
 
 
 def read_options(path):
@@ -39,6 +41,11 @@ def read_options(path):
     options=data.get("geometry_options",data)
     if not isinstance(options,dict) or data.get("brd_sha256") or options.get("brd_sha256"):
         raise ValueError("此入口需独立制造工艺对象；BRD绑定配置不能用于其他来源")
+    from pathlib import Path
+    for key in ('smt_evidence_path','smt_assembly_rules_path'):
+        if options.get(key):
+            child=Path(options[key]);child=child if child.is_absolute() else Path(path).resolve().parent/child
+            options[key]=str(child.resolve());sources+=capture_sources([child])
     if "joint_analysis" in options:
         from src.domain.pcb_registration import validate_contract
         validate_contract(options["joint_analysis"])
@@ -63,6 +70,14 @@ def parse_smt_overrides(text):
 
 
 def run_smt_only(imported,settings,snapshot,progress):
+    from src.application.qt_workbench import analyze_source
+    payload=analyze_source(imported,settings,snapshot.get('bom_path',''),snapshot,progress)
+    if not payload.get('smt'):raise ValueError('SMT分析未完成：'+str(payload.get('smt_error') or '未取得结果'))
+    payload['result']=None
+    return payload
+
+
+def _legacy_run_smt_native(imported,settings,snapshot,progress):
     from src.application.pcb_inputs import brd_design_values
     from src.application.board_inputs import prepare_deferred_geometry
     from src.application.brd_extraction import prepare_brd_data,enrich_design

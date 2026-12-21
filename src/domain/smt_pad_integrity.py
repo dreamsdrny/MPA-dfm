@@ -10,12 +10,13 @@ CHECKS={
     "smd_pin_spacing":("SMD Pin to SMD Pin Spacing（同器件不同脚）","同面真实铜盘及SMD身份；smd_pin_spacing_mm；不同器件沿用assembly_pad_spacing，重叠不猜默认门槛"),
     "smd_mask_opening":("SMD阻焊漏开/覆盖/扩窗","明确NSMD/SMD开窗策略；同面最终阻焊或逐盘原生开窗，smd_mask_margin_mm"),
     "smd_mask_bridge":("SMD焊盘开窗相连/阻焊桥","逐盘开窗或最终阻焊；smd_mask_bridge_mm，允许共窗需明确例外"),
+    "smd_paste_coverage":("SMD焊盘锡膏覆盖","同面SMD铜盘与最终锡膏开窗；smd_paste_coverage_min，缺锡膏/覆盖不足只作复核候选"),
     "mark_shield_visibility":("Mark被屏蔽罩遮挡/装配次序","明确Mark面别/罩轮廓及识别在罩装配前或后"),
     "panel_mark_layout":("Panel Mark数量/不对称/板边","明确panel板框/Mark属于panel，不用单板Mark代替"),
     "laser_frame_size":("二维码镭雕框尺寸","明确真实框轮廓和laser_frame_min_mm，不等同扫码等级"),
     "thermal_void_evidence":("热焊盘空洞率/X-ray证据","当前器件已确认X-ray测量、来源及thermal_void_ratio_max；设计有Via不证明空洞合格"),
 }
-NUMERIC_RULES={"smd_pin_spacing_mm","smd_mask_margin_mm","smd_mask_bridge_mm","panel_mark_count_min","panel_mark_edge_mm","laser_frame_min_mm","thermal_void_ratio_max"}
+NUMERIC_RULES={"smd_pin_spacing_mm","smd_mask_margin_mm","smd_mask_bridge_mm","smd_paste_coverage_min","panel_mark_count_min","panel_mark_edge_mm","laser_frame_min_mm","thermal_void_ratio_max"}
 
 
 def scan_pad_integrity(data, films, rules, emit, consume, checked, missing, poly, tolerance):
@@ -27,6 +28,7 @@ def scan_pad_integrity(data, films, rules, emit, consume, checked, missing, poly
             opening_map[(str(o.get("refdes","")).upper(),str(o.get("pin","")),o.get("side"))].append(poly(o))
     for side in ("TOP","BOTTOM"):
         rows=[];seen=set()
+        paste=films.get("paste_"+side.lower())
         for pad in data.get("pads",[]):
             ref=str(pad.get("refdes","")).upper()
             if pad.get("side")!=side or pad.get("confirmed") is not True or not pad.get("outline"):continue
@@ -88,6 +90,24 @@ def scan_pad_integrity(data, films, rules, emit, consume, checked, missing, poly
             # Use the actual per-pad native aperture; a connected final mask
             # block may extend far beyond this pad. Final connectivity below.
             assigned.append((a,sa,unary_union(native) if native and not final_mask else opening,basis))
+        # Paste coverage is a separate layer from mask/copper. A missing paste
+        # aperture or a pad only partially covered is a candidate, not an
+        # automatic fail when the customer intentionally shrinks the stencil.
+        if paste is None or paste.get("geometry") is None or paste["geometry"].is_empty:
+            missing["smd_paste_coverage"]+=len(rows)
+        else:
+            for a,sa in rows:
+                if not consume():return
+                coverage=sa.intersection(paste["geometry"]).area/sa.area
+                checked["smd_paste_coverage"]+=1
+                paste_limit=rules.get("smd_paste_coverage_min")
+                review_floor=0.99
+                if coverage < (paste_limit if paste_limit is not None else review_floor) - tolerance:
+                    emit("smd_paste_coverage",
+                         "SMD铜盘锡膏覆盖不足或开窗偏移；需确认钢网缩孔/避孔策略，不能把未覆盖直接当量产缺陷",
+                         sa,"fail" if paste_limit is not None and coverage<paste_limit-tolerance else "review",
+                         round(coverage,6),paste_limit,refdes=a["refdes"],pin=a.get("pin"),side=side,
+                         unit_override="ratio",measurement_basis="paste_area_over_pad_area")
         limit=rules.get("smd_mask_bridge_mm")
         if assigned:
             tree=STRtree([s for _,s,_,_ in assigned])

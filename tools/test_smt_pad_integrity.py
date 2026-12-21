@@ -56,6 +56,19 @@ def test_native_mask_overlap_and_final_film_priority():
     assert row["actual"]==pytest.approx(.08) and row["measurement_basis"]=="final_mask_film"
 
 
+def test_paste_coverage_partial_is_candidate_not_automatic_pass():
+    d=base()
+    d["pads"]=[pad("U1","1",box(0,0,1,1))]
+    films=dict(paste_bottom=dict(geometry=box(0,0,.5,1)))
+    row=rows(d,"smd_paste_coverage",films)[0]
+    assert row["status"]=="review" and row["actual"]==pytest.approx(.5)
+    d["assembly_rules"]["smd_paste_coverage_min"]=.8
+    row=rows(d,"smd_paste_coverage",films)[0]
+    assert row["status"]=="fail"
+    films["paste_bottom"]["geometry"]=box(0,0,1,1)
+    assert not rows(d,"smd_paste_coverage",films)
+
+
 def test_mark_under_shield_recognition_stage_and_panel_scope():
     d=base(panel_mark_count_min=3,panel_mark_edge_mm=4)
     d["marks"]=[dict(id="FM1",global_confirmed=True,x_mm=.5,y_mm=.5,side="BOTTOM")]

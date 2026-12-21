@@ -328,8 +328,7 @@ class QtWorkbench(QMainWindow):
         title.setStyleSheet("font-size:20px;font-weight:600;")
         header.addWidget(title);header.addStretch()
         self.scope=QComboBox();self.scope.addItems(["仅 PCB","PCB + SMT","仅 SMT"]);header.addWidget(self.scope)
-        self.scope.setToolTip("本轮仅提供PCB测试；SMT保留代码，未验证，暂不开放执行")
-        for index in (1,2):self.scope.model().item(index).setEnabled(False)
+        self.scope.setToolTip("可执行PCB、SMT或联合分析；SMT使用当前来源实际对象/明确规则，缺资料不作通过。BRD实体证据不可套到独立ODB/Gerber。")
         self.run_button=QPushButton("执行分析");self.run_button.setProperty("primary",True)
         self.run_button.clicked.connect(self.run_analysis);header.addWidget(self.run_button)
         self.cancel_button=QPushButton("取消任务");self.cancel_button.clicked.connect(self.tasks.cancel);header.addWidget(self.cancel_button)
@@ -386,8 +385,8 @@ class QtWorkbench(QMainWindow):
         supplements_bar=QHBoxLayout()
         self.supplement_button=QPushButton("补充制造 / IPC / 坐标…");self.supplement_button.clicked.connect(self.browse_supplement);supplements_bar.addWidget(self.supplement_button)
         self.clear_supplement_button=QPushButton("清除补充资料");self.clear_supplement_button.clicked.connect(self.clear_supplements);supplements_bar.addWidget(self.clear_supplement_button)
-        self.supplement_label=QLabel("PCB双路径 · 可选IPC/坐标/BOM · SMT未验证")
-        self.supplement_label.setToolTip("①BRD提取并导出后检查；②ODB++/Gerber直接检查。补充来源独立坐标，不混图。SMT本轮未验证。")
+        self.supplement_label=QLabel("PCB / SMT · 可选IPC/坐标/BOM · 缺资料需复核")
+        self.supplement_label.setToolTip("①BRD提取并导出后检查；②ODB++/Gerber直接检查。SMT对象按当前来源，补充资料独立坐标，不混图。")
         self.supplement_label.setMinimumWidth(0);supplements_bar.addWidget(self.supplement_label,1)
         self.supplement_label.hide()
         settings_bar=QHBoxLayout();layout.addLayout(settings_bar)
@@ -398,7 +397,7 @@ class QtWorkbench(QMainWindow):
         self.brd_settings_button.setToolTip("仅用于BRD原生数据提取和同源制造资料导出；留空自动发现，不影响内置版图显示")
         self.brd_settings_button.clicked.connect(self.configure_brd)
         settings_bar.addWidget(self.brd_settings_button);settings_bar.addLayout(supplements_bar);settings_bar.addStretch()
-        route_note=QLabel("PCB双路径测试 · SMT未验证")
+        route_note=QLabel("PCB / SMT按当前来源检查 · 缺数据不等于通过")
         route_note.setToolTip("先导入BRD或ODB++/Gerber主来源；补充网表/坐标/BOM均可选。版本和坐标系不自动猜测。")
         settings_bar.addWidget(route_note)
         settings_body=QWidget();self.settings_body=settings_body;form=QGridLayout(settings_body);layout.addWidget(settings_body)
@@ -960,14 +959,14 @@ class QtWorkbench(QMainWindow):
         if set(overrides)-fields:raise ValueError("SMT实测包含当前产线未定义字段")
         return dict(doc=deepcopy(self.smt_doc),key=key,fields=tuple(fields),overrides=overrides,
             baseline=deepcopy(self.smt_baseline),auto_sources=True,bom_path=self.bom["path"] if self.bom else "",
-            output_dir=self.output.text(),evidence_path="",gerber_dir="",gerber_confirmed=False)
+            output_dir=self.output.text(),evidence_path=self.options.get('smt_evidence_path',''),
+            assembly_rules_path=self.options.get('smt_assembly_rules_path',''),gerber_dir="",gerber_confirmed=False)
 
     def run_analysis(self):
         if not self.imported or self.tasks.pending or self.close_requested or not self._check_license():
             return
         try:
             scope=self.scope.currentText()
-            if scope!="仅 PCB":raise ValueError("本轮测试程序仅开放PCB；SMT尚未验证")
             smt=self._smt_snapshot() if scope!="仅 PCB" else None
         except ValueError as exc:
             self._error(str(exc));return
@@ -1032,8 +1031,11 @@ class QtWorkbench(QMainWindow):
         self.mapping_model.replace(result.get("joint_analysis",{}).get("object_mappings",[]))
         self.capability_evidence_model.replace(result.get("joint_capability_assessment",{}).get("rows",[]))
         self.check_model.replace(result.get("items",[]))
-        self.issue_model.replace(result.get("problem_locations",[]))
-        self.gap_model.replace(result.get("geometry_coverage",[])+[dict(rule="network",status="review",note=g) for g in result.get("connectivity",{}).get("gaps",[])])
+        smt_findings=[dict(r,item=r.get('label') or r.get('field'),measured=r.get('actual'),capability=r.get('requirement'),note=r.get('reason'))
+            for r in (self.smt_result or {}).get('assembly_findings',[])]
+        self.issue_model.replace(result.get("problem_locations",[])+smt_findings)
+        self.gap_model.replace(result.get("geometry_coverage",[])+[dict(rule="network",status="review",note=g) for g in result.get("connectivity",{}).get("gaps",[])]+
+            [dict(rule=r.get('check_key'),status=r.get('phase'),note=r.get('required_data')) for r in (self.smt_result or {}).get('assembly_coverage',[])])
         widths=[]
         for row in result.get("layer_measurements",[]):
             declared=row.get("min_declared_width") or {}
@@ -1080,8 +1082,10 @@ class QtWorkbench(QMainWindow):
         self.metric_labels["verdict"].setText("结论："+verdict)
         self.metric_labels["verdict"].setWordWrap(True)
         smt_items=(self.smt_result or {}).get("items",[])
-        failure_count=result.get("error_count",0)+sum(r.get("status")=="fail" for r in smt_items)
-        review_count=result.get("warning_count",0)+sum(r.get("status") in ("review","warn_limit","missing") for r in smt_items)
+        pcb_ids={r.get('finding_id') for r in result.get('problem_locations',[]) if r.get('finding_id')}
+        extra_smt=[r for r in smt_findings if r.get('finding_id') not in pcb_ids]
+        failure_count=result.get("error_count",0)+sum(r.get("status")=="fail" for r in smt_items+extra_smt)
+        review_count=result.get("warning_count",0)+sum(r.get("status") in ("review","warn_limit","missing") for r in smt_items+extra_smt)
         self.metric_labels["fail"].setText(f"不符合：{failure_count}")
         self.metric_labels["review"].setText(f"候选 / 待复核：{review_count}")
         self.metric_labels["layers"].setText(f"逐层量测：{len(widths)} 层")
@@ -1191,7 +1195,8 @@ class QtWorkbench(QMainWindow):
         meta=dict(board_name=(pcb or {}).get("analyzed_design",{}).get("board_name") or Path(source).stem,report_sheets=selected,
                     report_style="delivery_v3",
                   report_layout=options["layout"].currentData(),report_content=content,
-                  hide_low_priority=not content["low_priority"],report_keep_low_priority=keep)
+                   hide_low_priority=not content["low_priority"],report_keep_low_priority=keep)
+        meta['solution_guides']=True
         report_kind=options["kind"].currentData()
         def done(paths):
             message="已导出开始选择时的结果快照；不代表当前输入" if revision!=self.revision else "已导出当前结果"

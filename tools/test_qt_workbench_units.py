@@ -777,8 +777,10 @@ def test_run_analysis_guards(app):
         errors = []
         w._error = errors.append
         w.scope.setCurrentIndex(1)
+        w.smt_doc=None
         w.run_analysis()
-        assert "仅开放PCB" in errors[-1]
+        assert "SMT能力未加载" in errors[-1]
+        assert not w.tasks.calls
     finally:
         w.close()
 

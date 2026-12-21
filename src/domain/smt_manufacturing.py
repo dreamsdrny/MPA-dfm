@@ -185,7 +185,10 @@ def scan_assembly(data, films, input_errors=()):
                     continue
                 emit("via_in_pad", "实际孔壁与SMD盘相交；填孔/盖铜和用途按明确策略核对", hshape.intersection(shape),
                      "fail" if policy == "forbidden" or policy == "filled_capped_only" and hole.get("filled_capped") is False else "review",
-                     actual=hole["drill_mm"], refdes=obj.get("refdes", ""), side=side)
+                     actual=hole["drill_mm"], refdes=obj.get("refdes", ""), pin=obj.get('pin',''),side=side,
+                     other_object_id=hole.get('id'),pad_geometry_wkb=shape.wkb_hex,hole_geometry_wkb=hshape.wkb_hex,
+                     evidence_geometry=[dict(role='smd_pad',geometry_wkb=shape.wkb_hex,refdes=obj.get('refdes',''),pin=obj.get('pin','')),
+                                        dict(role='hole',geometry_wkb=hshape.wkb_hex)])
         paste = films.get("paste_"+side.lower())
         smd_pads = [(obj,shape) for obj,shape in pads if identities.get(str(obj.get("refdes", "")).upper(),{}).get("smd") is True]
         if paste:
@@ -371,7 +374,7 @@ def scan_assembly(data, films, input_errors=()):
     if data.get("complete",{}).get("silkscreen_refdes") is True:
         for ref,comp in identities.items():
             checked["reference_designator"]+=1
-            if ref not in {str(x).upper() for x in silk_refs.get(comp.get("side"), [])}:
+            if ref not in dnp and ref not in {str(x).upper() for x in silk_refs.get(comp.get("side"), [])}:
                 emit("reference_designator","贴装器件未找到同面明确丝印位号文字，需核对空间/客户规则",Point(comp["x_mm"],comp["y_mm"]) if comp.get("x_mm") is not None else None,refdes=ref,side=comp.get("side"))
     else:missing["reference_designator"]+=1
     scan_mechanical(data,films,rules,emit,consume,checked,missing,poly,TOLERANCE)
@@ -385,6 +388,7 @@ def scan_assembly(data, films, input_errors=()):
     for key,condition in (("smd_pin_spacing",full.get("components") and full.get("pads_top") and full.get("pads_bottom")),
                           ("smd_mask_opening",full.get("components") and full.get("mask_openings")),
                           ("smd_mask_bridge",full.get("components") and full.get("mask_openings")),
+                          ("smd_paste_coverage",full.get("components") and (full.get("paste_top") or full.get("paste_bottom"))),
                           ("mark_shield_visibility",full.get("marks") and full.get("shields")),
                           ("laser_frame_size",full.get("laser_regions")),
                           ("thermal_void_evidence",full.get("thermal_void_records"))):

@@ -15,6 +15,16 @@ def import_source(path,kind,step=None):
 
 
 def analyze_source(imported,settings,bom_path="",smt_snapshot=None,progress=None):
+    if smt_snapshot is not None:
+        payload=analyze_source(imported,settings,bom_path,None,progress)
+        from src.application.smt_current_source import analyze_current_smt
+        from src.infrastructure.cancellation import TaskCancelled
+        try:return analyze_current_smt(payload,imported,settings,smt_snapshot,progress)
+        except TaskCancelled:raise
+        except (ValueError,OSError,ArithmeticError) as exc:
+            verify_sources(imported['sources'])
+            payload['smt_error']=str(exc)
+            return payload
     payload = _analyze_source(imported, settings, bom_path, smt_snapshot, progress)
     if not settings.get("multi_source") and not settings.get("_joint_child"):
         from src.application.pcb_joint_analysis import attach_joint_analysis
