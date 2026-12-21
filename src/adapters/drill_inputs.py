@@ -7,6 +7,12 @@ def read_drills(folder, options):
     metadata = options.get("drills", {})
     if not isinstance(metadata, dict):
         raise ValueError("drills 配置必须为文件相对路径映射")
+    # A standalone Gerber package does not imply an Excellon requirement.
+    # Read drills only when the caller explicitly points at a drill directory
+    # or provides per-file metadata (or explicitly opts in).
+    explicit = bool(options.get("drill_directory") or metadata)
+    if not explicit and options.get("drill_checks") is not True:
+        return [], []
     directory = Path(options.get("drill_directory") or folder).resolve()
     if not directory.is_dir():
         raise ValueError("drill_directory 不存在")

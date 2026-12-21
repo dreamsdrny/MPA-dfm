@@ -163,10 +163,12 @@ def parse_skill_csv(path: str) -> Dict[str, object]:
             # isThrough reads to NO. Only an explicit Cadence type or the new
             # schema's valid isThrough value can disambiguate those rows.
             typed_schema = "HOLE_TYPE" in header
+            explicit_hole_type = str(r.get("HOLE_TYPE", "") or "").strip().lower()
+            typed_hole = explicit_hole_type in ("through", "blind", "buried")
             explicit_type = (r.get("HOLE_TYPE", "") or entry["kind"]) if typed_schema else entry["kind"]
             generic = str(entry["kind"]).strip().upper() in ("VIA", "PIN")
             through_flag = entry["is_through"]
-            if generic:
+            if generic and not typed_hole:
                 # Historical exporter queried isThrough on via/pin rather than
                 # padstack; nil can also mean missing attribute, not false.
                 through_flag = None
@@ -175,6 +177,19 @@ def parse_skill_csv(path: str) -> Dict[str, object]:
                                        is_through=through_flag)
             entry["hole_kind"] = classified["kind"]
             entry["hole_kind_reason"] = classified["reason"]
+            if typed_hole:
+                conflict = (entry["is_through"] is not None and
+                            (explicit_hole_type == "through") != (entry["is_through"] is True))
+                if conflict:
+                    entry["hole_kind"] = "unknown"
+                    entry["hole_kind_reason"] = "CSV HOLE_TYPE 与 IS_THROUGH 冲突"
+                    entry["hole_type"] = "unknown"
+                else:
+                    entry["hole_type"] = explicit_hole_type
+                    entry["hole_kind"] = "through" if explicit_hole_type == "through" else "blind"
+                    entry["hole_kind_reason"] = "CSV显式HOLE_TYPE=" + explicit_hole_type
+            else:
+                entry["hole_type"] = classified.get("hole_type") or classified["kind"]
         else:
             entry.update({
                 "refdes": r.get("REFDES", ""),

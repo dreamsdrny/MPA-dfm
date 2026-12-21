@@ -33,10 +33,11 @@ def attach_native_hole_spacing(result, native, design, options=None):
             if issue.get("field")=="pth_to_pth_spacing":
                 issue.update(member_ids=[r["finding_id"] for r in rows],picture=True,source_id=source_id,
                     coordinate_frame_id=source_id,layer=rows[0]["layer"],
-                    rule="不同网络孔壁间距（BRD约束设置）",
+                    rule="不同网络孔壁间距（BRD约束设置）", severity="中", status="review",
                     suggestion=f"所列圆通孔实测满足 ≥{required:g} mm；请评审BRD约束是否提升至板厂能力，防止后续布孔风险；不把约束不足当作当前孔对缺陷")
                 issue["description"] += (f"；另经原生孔几何测量：最小异网通孔壁净距 {rows[0]['measured']:.6f} mm，"
                     f"要求 ≥{required:g} mm，未发现低于该限值的已扫描圆通孔；约束值与实测值不得混同")
+    _merge_duplicate_constraint_issues(result)
     for i, row in enumerate(scan["findings"], 1):
         message = (f"孔 {row['object_id']} [{row['net']}] / {row['other_object_id']} [{row['other_net']}]；"
                    f"{row['layer']}；孔壁实测 {row['measured']:.6f} mm，要求 ≥{required:g} mm")
@@ -49,6 +50,27 @@ def attach_native_hole_spacing(result, native, design, options=None):
         result.setdefault("issues", []).append(issue)
     attach_native_caf_spacing(result, native, design, options)
     return result
+
+
+def _merge_duplicate_constraint_issues(result):
+    """One BRD constraint, one review item; never a second physical defect.
+
+    Older snapshots and the capability ledger used to create a second issue
+    from ``capability:trace/hole_to_hole_spacing/pth_to_pth``. That row is
+    retained for the capability ledger but must not be counted as another
+    hole-wall problem.
+    """
+    for issue in list(result.get("issues", [])):
+        if issue.get("field") == "pth_to_pth_spacing":
+            continue
+        path = str(issue.get("capability_path") or issue.get("field") or "").removeprefix("capability:")
+        if path == "trace/hole_to_hole_spacing/pth_to_pth":
+            result["issues"].remove(issue)
+    for item in result.get("items", []):
+        path = str(item.get("capability_path") or "")
+        if path == "trace/hole_to_hole_spacing/pth_to_pth" and item.get("status") in ("fail", "warn_limit", "review"):
+            item.update(status="info", coverage_state="资料提示",
+                message="BRD约束由设计规则项单独核对；本能力项不按约束值冒充孔壁实测，也不重复计为缺陷")
 
 
 def attach_native_caf_spacing(result, native, design, options=None):
