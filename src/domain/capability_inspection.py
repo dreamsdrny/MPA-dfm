@@ -285,6 +285,12 @@ def evaluate_capabilities(capability, design=None, inputs=None):
                 # never a measured different-net hole-wall distance. Even an
                 # older supplier mapping must not promote it to CAF evidence.
                 continue
+            if path == "trace/hole_to_hole_spacing/pth_to_pth":
+                # The BRD SpacingCSet value is a design guardrail, not a
+                # measured wall distance. It is already reported once by the
+                # design-rule item; mapping it here duplicates the same
+                # constraint as a second "hole wall" issue.
+                continue
             if design.get("stackup") and field in ("min_line_width", "min_spacing", "min_annular_ring", "min_annular_ring_laser"):
                 continue  # board minima have no layer identity; not all use outer copper
             if key not in values and field in design and design[field] is not None:
@@ -335,7 +341,16 @@ def evaluate_capabilities(capability, design=None, inputs=None):
             if outcomes and not all(outcomes):
                 status="fail" if confirmed else "warn_limit";state="已判定" if complete and confirmed else "部分检查" if not complete else "参考值待确认"
             elif complete:
-                status="pass" if confirmed else "warn_limit";state="已判定" if confirmed else "参考值待确认"
+                if confirmed:
+                    status="pass";state="已判定"
+                elif path == "material/layer_count":
+                    # Layer count is confirmed independently by the BRD
+                    # stack-up. Its 2-32 range is only a reference envelope, so
+                    # a value inside it is information, not a high-priority
+                    # "candidate" issue.
+                    status="info";state="参考值待确认"
+                else:
+                    status="warn_limit";state="参考值待确认"
             elif outcomes:
                 state="部分检查"
             if missing: details.append("缺："+"、".join(dict.fromkeys(missing)))
@@ -344,6 +359,8 @@ def evaluate_capabilities(capability, design=None, inputs=None):
             details.append("Excel新增/补充参考项，未经板厂能力确认不作制造放行")
         if path == "material/caf_spacing" and not evidence:
             details.append("CAF孔壁间距需异网孔对的明确孔径/网络/层跨度与实测来源；BRD间距约束不是孔壁实测，也不证明CAF可靠性")
+        if path == "trace/hole_to_hole_spacing/pth_to_pth":
+            details.append("本能力项不把BRD约束值冒充孔壁实测；约束设置由设计规则项单独核对，实际孔壁以同源孔几何为准")
         row=dict(category=rule.get("category", "能力核查"),item=rule["label"],field="capability:"+path,check_key="capability:"+path,
             capability_path=path,design=str(observed) if observed else None,capability=str(rule.get("source_value")),unit="",
             status=status,coverage_state=state,source="能力输入文件" if evidence else "设计参数" if values else "能力库",
@@ -404,7 +421,15 @@ def merge_input_rows(result, rows):
             issue.get("capability_path")==old.get("capability_path") and
             (issue.get("source"),issue.get("source_detail", ""),issue.get("scope", "")) ==
             (old.get("source"),old.get("source_detail", ""),old.get("scope", "")) for old in removed)]
-        result["issues"].extend(_items_to_issues(rows))
+        # Hole-to-hole spacing is already owned by the design-rule item. Keep
+        # the capability row for the ledger, but do not create a second issue
+        # from the same BRD constraint.
+        issue_rows = [r for r in rows
+                      if str(r.get("capability_path", "")) != "trace/hole_to_hole_spacing/pth_to_pth"]
+        result["issues"].extend(_items_to_issues(issue_rows))
+        result["issues"] = [issue for issue in result["issues"]
+                            if not (str(issue.get("capability_path", "")) == "trace/hole_to_hole_spacing/pth_to_pth"
+                                    and issue.get("field") != "pth_to_pth_spacing")]
     result["errors"]=[r.get("message","") for r in result["items"] if r.get("status")=="fail"]
     result["warnings"]=[r.get("message","") for r in result["items"] if r.get("status")=="warn_limit"]
     ledger=result.get("capability_coverage",{}).get("ledger",[])

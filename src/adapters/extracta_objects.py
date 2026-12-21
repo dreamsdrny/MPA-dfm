@@ -131,6 +131,27 @@ def parse_objects(folder, unit, components, copper_layers=()):
                 plated=plated, drill_shape=row["DRILL_FIGURE_SHAPE"], process=None)
             holes[(hx, hy, base["padstack"], base["start_layer"], base["end_layer"], base["net"])] = obj
     result["holes"], result["vias"] = list(holes.values()), list(vias.values())
+    # BRD object rows carry START_LAYER_NAME / END_LAYER_NAME. Classify the
+    # actual span here, not from a VIA8-16 padstack name. This separates
+    # through (L1-LN), blind (one outer end) and buried (both inner ends).
+    from src.domain.hole_types import classify_span, hole_type_label
+    layer_count = len(copper_layers)
+
+    def layer_index(value):
+        text = str(value or "").strip().upper()
+        if text == "TOP":
+            return 1
+        if text == "BOTTOM":
+            return layer_count
+        return copper_indices.get(text)
+
+    for row in result["holes"] + result["vias"]:
+        start, end = layer_index(row.get("start_layer")), layer_index(row.get("end_layer"))
+        classified = classify_span(start, end, layer_count)
+        row["hole_type"] = classified["hole_type"]
+        row["span_layers"] = [start, end] if isinstance(start, int) and isinstance(end, int) else None
+        row["span_label"] = (f"L{start}–L{end}（{hole_type_label(classified['hole_type'])}）"
+                             if isinstance(start, int) and isinstance(end, int) else "跨层未获取")
     line_groups = defaultdict(list)
     direct_polys = defaultdict(list)
     unsupported = defaultdict(int)
@@ -271,7 +292,10 @@ def pcb_geometry_options(payload, layer_count, aligned):
                    mask_required=None, mask_policy="")
         (vias if obj.get("object_kind") == "via" else pads).append(row)
     layer_names = payload.get("layers") or payload.get("updates", {}).get("layers") or payload.get("copper_layers") or []
+    if (not isinstance(layer_count, int) or isinstance(layer_count, bool) or layer_count < 2) and len(layer_names) >= 2:
+        layer_count = len(layer_names)
     names = {str(name.get("name") if isinstance(name, dict) else name).upper():i for i,name in enumerate(layer_names,1)}
+    from src.domain.hole_types import classify_span, hole_type_label, summarize_holes
     manufacturing = []
     for i, h in enumerate(objects.get("holes", [])):
         diameter = h.get("drill_mm")
@@ -282,12 +306,27 @@ def pcb_geometry_options(payload, layer_count, aligned):
         if str(h.get("start_layer", "")).upper() == "TOP": start = 1
         if str(h.get("end_layer", "")).upper() == "BOTTOM": end = layer_count
         shape = Point(h["x_mm"], h["y_mm"]).buffer(diameter/2, quad_segs=64)
+        classified = classify_span(start, end, layer_count)
+        hole_type = h.get("hole_type") or classified["hole_type"]
         manufacturing.append(dict(h, id=f"BRD-hole-{i}", kind="via" if h.get("kind") == "VIA" else "pin",
             diameter_mm=diameter, outline=list(shape.exterior.coords), start_layer=start, end_layer=end,
+            hole_type=hole_type,
+            span_layers=[start, end] if isinstance(start, int) and isinstance(end, int) else None,
+            span_label=(f"L{start}–L{end}（{hole_type_label(hole_type)}）"
+                        if isinstance(start, int) and isinstance(end, int) else "跨层未获取"),
             alignment_confirmed=bool(aligned), brd_alignment=bool(aligned)))
-    return dict(component_packages={r["refdes"]:r.get("footprint") or r.get("package") for r in payload.get("components",[])
+    native_test_pads=[]
+    tests={(str(r.get('refdes','')).upper(),str(r.get('pin',''))) for r in objects.get('pin_metadata',[]) if str(r.get('test_point','')).upper() in ('YES','TRUE','TOP','BOTTOM')}
+    for row in pads:
+        if (str(row.get('refdes','')).upper(),str(row.get('pin',''))) in tests:
+            native_test_pads.append(dict(row,side='TOP' if row['layer']==1 else 'BOTTOM' if row['layer']==layer_count else ''))
+    actual=dict(alignment_confirmed=bool(aligned),source='本轮BRD extracta 对象',test_pads=native_test_pads,
+        components=payload.get('components',[]),silkscreen_complete=objects.get('complete',{}).get('silkscreen_text_records') is True,
+        silkscreen_records=[dict(r,confirmed=True) for r in objects.get('silkscreen_text_records',[])])
+    return dict(pcba_actual=actual,component_packages={r["refdes"]:r.get("footprint") or r.get("package") for r in payload.get("components",[])
                                    if r.get("refdes") and (r.get("footprint") or r.get("package"))},
                 manufacturing_holes=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned), holes=manufacturing),
+                hole_type_summary=summarize_holes(manufacturing),
                 pad_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
                                   complete=objects.get("complete", {}).get("pads", False), pads=pads),
                 via_geometry=dict(unit="mm", coordinate_system="gerber", alignment_confirmed=bool(aligned),
@@ -313,4 +352,7 @@ def write_object_csvs(folder, payload):
         w.writerow(["KIND", "PADSTACK", "X_UU", "Y_UU", "NET", "REFDES", "DRILL_UU", "IS_THROUGH", "HOLE_TYPE"])
         for row in objects.get("holes", []):
             if row["drill_mm"] is not None:
-                w.writerow([row["kind"], row["padstack"], row["x_mm"]/factor, row["y_mm"]/factor, row["net"], row["refdes"], row["drill_mm"]/factor, "", ""])
+                hole_type = row.get("hole_type") or ""
+                is_through = {"through": "YES", "blind": "NO", "buried": "NO"}.get(hole_type, "")
+                w.writerow([row["kind"], row["padstack"], row["x_mm"]/factor, row["y_mm"]/factor,
+                            row["net"], row["refdes"], row["drill_mm"]/factor, is_through, hole_type])

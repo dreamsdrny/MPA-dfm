@@ -200,7 +200,8 @@ def test_gui_export_flags_do_not_double_filter_main_counters(tmp_path):
     book.close()
 
 
-def test_qt_export_selects_new_style_end_to_end(tmp_path):
+@pytest.mark.parametrize('report_layout',['pin','concise'])
+def test_qt_export_selects_new_style_end_to_end(tmp_path,report_layout):
     from PySide6.QtWidgets import QApplication
     from src.ui import qt_workbench as mod
     from tools.test_qt_workbench_units import FakeTasks
@@ -208,14 +209,23 @@ def test_qt_export_selects_new_style_end_to_end(tmp_path):
     w=mod.QtWorkbench();w.tasks=FakeTasks();w.result=sample()
     w.result['issues'].append(dict(code='LOW',rule='合成低优先级',severity='低',status='review',description='low',picture=False))
     opts=w._report_options(w.result,None)
+    assert opts['layout'].currentData()=='pin'
+    opts['layout'].setCurrentIndex(opts['layout'].findData(report_layout))
     path=tmp_path/'qt.xlsx'
     try:
         with patch.object(w,'_report_options',return_value=opts),patch.object(opts['dialog'],'exec',return_value=1),patch.object(mod.QFileDialog,'getSaveFileName',return_value=(str(path),'')):
             w.export_report()
         assert path.is_file(),w.report_state.toPlainText()
         book=load_workbook(path)
-        assert tuple(c.value for c in book['Issue summary'][1])==SUMMARY_HEADERS
-        assert book['Main'].max_row==15 and book['Main']['B10'].value==1
+        if report_layout=='concise':
+            assert tuple(c.value for c in book['Issue summary'][1])==SUMMARY_HEADERS
+            assert book['Main'].max_row==15 and book['Main']['B10'].value==1
+        else:
+            from src.adapters.pin_report import HEADERS
+            assert tuple(c.value for c in book['Pin问题清单'][1])==HEADERS
+            assert {'Pin待复核','分析依据'} <= set(book.sheetnames)
+            assert 'Issue summary' not in book and 'Issue1' not in book
+            assert book['Main']['B4'].value==w.result['verdict']
         book.close()
     finally:
         opts['dialog'].close();w.close();app.processEvents()

@@ -22,12 +22,13 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
                 errors.append("制造几何问题数量超过预算，结果截断，检查未完成")
                 truncated = True
             return
+        exact = attrs.get("measurement_basis") == "exact_tool_diameter"
         checks.append(dict(item=item, field=field, measured=round(measured, 6),
                            capability=required, status=status,
                            severity="高" if status == "fail" else "中", unit=unit,
                            x_mm=round(point.x, 6), y_mm=round(point.y, 6), layer=film["role"],
                            source=film["path"], brd_alignment=film["brd_alignment"],
-                           note=note + "; 轮廓离散近似误差 ≤0.002mm/边", **attrs))
+                           note=note + ("" if exact else "; 轮廓离散近似误差 ≤0.002mm/边"), **attrs))
 
     def pairs(shapes, distance, rule):
         scan = dict(rule=rule)
@@ -130,6 +131,7 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
     metadata = options.get("drills", {})
     if not isinstance(metadata, dict):
         raise ValueError("drills 配置必须为文件相对路径映射")
+    drill_checks = options.get("drill_checks", bool(options.get("drill_directory") or metadata)) is True
     hole_records = []
     errors.extend(drill_errors)
     for drill in drills:
@@ -138,8 +140,12 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
             errors.append(f"{drill['path']}: 钻孔文件为空，不能确认钻孔覆盖")
         hole_records.extend((drill, hole) for hole in drill["holes"])
     if not hole_records:
-        errors.append("缺可用 Excellon 孔图形，孔环/钻孔重叠未检查；BRD Artwork 不自动包含 NC Drill")
-        coverage.append(dict(rule="drill_geometry", status="missing", note="需要同版本 Excellon 及孔元数据"))
+        if drill_checks:
+            errors.append("缺可用 Excellon 孔图形，孔环/钻孔重叠未检查；BRD Artwork 不自动包含 NC Drill")
+            coverage.append(dict(rule="drill_geometry", status="missing", note="需要同版本 Excellon 及孔元数据"))
+        else:
+            coverage.append(dict(rule="drill_geometry", status="not_applicable",
+                                 note="Gerber 独立分析未要求 Excellon 钻孔检查；未读取钻孔，不列为缺陷或资料缺口"))
     else:
         coverage.append(dict(rule="drill_geometry", status="partial", note="钻孔图形已读取；跨层和对齐按显式元数据"))
     shapes = [hole["geometry"] for _, hole in hole_records]
@@ -262,6 +268,9 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
         for key, (label, need) in ASSEMBLY_CHECKS.items():
             coverage.append(dict(rule="assembly_"+key, label=label, status="incomplete", checked=0,
                 note=str(exc)+"；此前已发现的问题保留，本类检查未完成", required_data=need))
+        from src.domain.pcba_739 import CHECKS as EXTRA_CHECKS
+        for key,(label,need) in EXTRA_CHECKS.items():
+            coverage.append(dict(rule='assembly_'+key,label=label,status='incomplete',checked=0,note=str(exc),required_data=need))
     process = scan_hole_manufacturing(process_holes, list(available.values()),
         max((r["index"] for r in layers), default=0), options, outline, limits)
     remaining = max(0, limits.max_findings-len(checks))
@@ -292,6 +301,13 @@ def scan_layout_checks(folder, films, ambiguous, copper_checks, mask_checks, out
         for row in collection:
             if row.get("capability_path")=="silkscreen/min_clearance" and row.get("status")=="fail":
                 row["status"]=silk_failure_status(capability,"min_clearance",options.get("silkscreen_method"),row["measured"],.004)
+    if not drill_checks:
+        drill_rules = {"drill_geometry", "annular_ring", "drill_tool_diameter",
+                       "npth_to_edge", "npth_to_copper", "different_net_hole_spacing"}
+        for row in coverage:
+            if row.get("rule") in drill_rules or str(row.get("rule", "")).startswith("hole_process_"):
+                row.update(status="not_applicable", checked=row.get("checked", 0), missing=0,
+                           note="Gerber 独立分析未要求 Excellon 钻孔检查；未作为缺陷或资料缺口")
     return dict(checks=checks, errors=errors, scan_stats=stats, coverage=coverage, capability_input_rows=capability_rows,
                 copper_density=densities, copper_balance=balance, drill_layers=drill_layers,
                 hole_measurements=process["measurements"], hole_process_rules=process["rules"],

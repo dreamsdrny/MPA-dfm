@@ -336,6 +336,7 @@ def _analyze_gerbers(folder, factory="hongban", board_type="rigid", level="stand
         if not isinstance(geometry_options, dict):
             raise ValueError("geometry_options 必须为对象")
         options.update(geometry_options)
+    options.setdefault("drill_checks", bool(options.get("drill_directory") or options.get("drills")))
     if options.get("drill_directory"):
         directory = Path(options["drill_directory"])
         if not directory.is_absolute():
@@ -684,7 +685,9 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
         failures = [check for check in checks if check["status"] == "fail"]
         first = (max if checks[0].get("comparison") == "max" else min)(
             failures or checks, key=lambda c: c["measured"])
-        message = f"{first['item']}: {len(checks)} 个问题位置"
+        physical = sum(int(c.get("hole_count", 1)) for c in checks)
+        message = (f"{first['item']}: {len(checks)} 组 / {physical} 孔"
+                   if physical != len(checks) else f"{first['item']}: {len(checks)} 个问题位置")
         failed = any(c["status"] == "fail" for c in checks)
         result["items"].append(dict(category=label, item=first["item"], field=first["field"],
             design=first["measured"], capability=first["capability"], unit=first.get("unit", "mm"), status="fail",
@@ -748,7 +751,8 @@ def attach_gerber_result(pcb, bundle, design_unit=""):
     # Expose the reference checklist on the PCB route, not only the SMT route.
     from src.domain.pcba_reference import CHECKS as PCBA_CHECKS
     from src.domain.pcba_assembly import CHECKS as ASSEMBLY_CHECKS
-    checklist_keys={"pcba_"+key for key in PCBA_CHECKS} | {"assembly_"+key for key in ASSEMBLY_CHECKS}
+    from src.domain.pcba_739 import CHECKS as EXTRA_CHECKS
+    checklist_keys={"pcba_"+key for key in PCBA_CHECKS} | {"assembly_"+key for key in ASSEMBLY_CHECKS} | {'assembly_'+key for key in EXTRA_CHECKS}
     for state in result["geometry_coverage"]:
         if state.get("rule") not in checklist_keys:
             continue

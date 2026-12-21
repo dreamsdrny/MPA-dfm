@@ -540,6 +540,12 @@ def analyze_design(design: dict, board_type: str = "rigid",
               _to_mm(h2h.get("pth_to_pth")), "mm",
               higher_is_better=True, note="涉及CAF问题",
               field="pth_to_pth_spacing")
+    if items and items[-1].get("field") == "pth_to_pth_spacing" and items[-1].get("status") in ("fail", "warn_limit"):
+        # This value is a BRD SpacingCSet guardrail, not a measured wall
+        # distance. Keep the constraint gap open for engineering review, but
+        # never label the board as a physical hole-wall violation from it.
+        items[-1].update(status="warn_limit", item="不同网络孔壁间距（BRD约束设置）",
+            message=items[-1]["message"] + "；此值是BRD约束设置，不是当前孔壁实测；实际孔壁以同源孔几何为准，需与板厂确认并评审约束")
 
     tbe = trace.get("trace_to_board_edge", {})
     add_check("线路", "内层线路到板边", _num(design.get("copper_to_edge_inner")),

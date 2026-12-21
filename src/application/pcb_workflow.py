@@ -92,6 +92,9 @@ def run_pcb_analysis(request: PCBAnalysisRequest, progress=None):
             from src.application.source_bundle import attach_bom
             result = attach_bom(result, request.bom_path, dict(design, _input_brd=request.brd_path))
 
+    if (geometry_options or {}).get("hole_type_summary"):
+        result["hole_type_summary"] = geometry_options["hole_type_summary"]
+
     if capability_fingerprint(request.factory) != rule_hash or result.get("rule_sha256") != rule_hash:
         raise ValueError("PCB 能力 YAML 在分析期间发生变化，请重新分析")
 

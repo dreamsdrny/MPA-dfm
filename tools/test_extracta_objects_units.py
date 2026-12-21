@@ -313,7 +313,7 @@ def test_write_object_csvs_exports_traces_and_holes(tmp_path):
         "traces": [{"kind": "TRACE", "layer": "TOP", "width_mm": 0.2,
                     "endpoints_mm": [(0, 0), (2, 0)], "net": "GND"}],
         "holes": [{"kind": "VIA", "padstack": "V1", "x_mm": 1, "y_mm": 1,
-                   "net": "GND", "refdes": "", "drill_mm": 0.3},
+                   "net": "GND", "refdes": "", "drill_mm": 0.3, "hole_type": "through"},
                   {"kind": "PIN", "padstack": "SMD", "x_mm": 2, "y_mm": 2,
                    "net": "VCC", "refdes": "U1", "drill_mm": None}],
     }}
@@ -321,7 +321,7 @@ def test_write_object_csvs_exports_traces_and_holes(tmp_path):
     traces = (tmp_path / "evan_traces.csv").read_text(encoding="utf-8")
     holes = (tmp_path / "evan_holes.csv").read_text(encoding="utf-8")
     assert "TRACE,TOP,0.2,0.0,0.0,2.0,0.0,GND" in traces
-    assert "VIA,V1,1.0,1.0,GND,,0.3" in holes
+    assert "VIA,V1,1.0,1.0,GND,,0.3,YES,through" in holes
     assert "SMD" not in holes
 
 

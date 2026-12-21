@@ -208,13 +208,19 @@ def _items_to_issues(items: List[dict]) -> List[dict]:
         required = it.get("capability")
         unit = it.get("unit", "mm")
         note = it.get("note", "")
+        issue_status = status
         if status == STATUS_INFO:
             sev = "低"
+        if it.get("field") == "pth_to_pth_spacing":
+            # A constraint below capability is a review item, never a
+            # measured hole-wall defect. Physical violations are emitted
+            # separately from exact native hole geometry.
+            sev, issue_status = "中", "review"
         issues.append(make_issue(
             code=code, category=category, rule=it.get("item", ""),
             severity=sev, description=it.get("message", ""),
             measured=measured, required=required, unit=unit, note=note,
-            status=status,
+            status=issue_status,
         ))
         issues[-1].update({key: it[key] for key in ("field", "check_key", "rule_id", "limit_id", "coverage_state",
             "inspection_phase", "inspection_verdict", "decision_scope", "source", "source_detail", "rule_source",

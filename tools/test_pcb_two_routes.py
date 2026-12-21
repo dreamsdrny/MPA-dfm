@@ -130,11 +130,12 @@ def test_bounded_lzw_enforces_limit_and_malformed_data():
     with pytest.raises(ValueError):decompress(b"bad",100)
 
 
-def test_gui_test_build_does_not_execute_unverified_smt(app):
+def test_gui_smt_execution_is_enabled_with_explicit_scope(app):
     from src.ui.qt_workbench import QtWorkbench
     w=QtWorkbench()
     try:
-        assert not w.scope.model().item(1).isEnabled() and not w.scope.model().item(2).isEnabled()
+        assert w.scope.model().item(1).isEnabled() and w.scope.model().item(2).isEnabled()
+        assert w.scope.currentText()=="仅 PCB"
     finally:w.close();app.processEvents()
 
 

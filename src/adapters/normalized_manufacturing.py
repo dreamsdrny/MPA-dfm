@@ -126,7 +126,7 @@ def scan_normalized_layout(layout, design, capability, options=None):
     policy=options.get("pad_policies",{})
     if not isinstance(policy,dict) or any(not isinstance(v,dict) or set(v)-{"mask_required","mask_policy","smd","coverlay_open_required"} for v in policy.values()):
         raise ValueError("pad_policies仅支持明确开窗/贴装/露铜策略，不能改写几何身份")
-    pads=[]
+    pads=[];native_test_pads=[]
     traces=[]
     if not isinstance(options.get("trace_policies",{}),dict) or any(not isinstance(v,dict) or
             set(v)-{"coverlay_open_required"} for v in options.get("trace_policies",{}).values()):
@@ -164,11 +164,14 @@ def scan_normalized_layout(layout, design, capability, options=None):
                 raise ValueError("未知焊盘阻焊策略")
             pads.append(dict(id=ident,layer=f["copper_index"],outline=list(shape.exterior.coords),net=r.get("net",""),
                 refdes=r["refdes"],pin=r["pin"],**allowed))
+            if type(attrs.get('.test_point')) is bool and attrs.get('.test_point') is True and f.get('copper_index') in (1,count):
+                native_test_pads.append(dict(refdes=r['refdes'],pin=r['pin'],id=ident,net=r.get('net',''),outline=list(shape.exterior.coords),
+                    side='TOP' if f['copper_index']==1 else 'BOTTOM',source=f['source']))
     if set(policy)-{p["id"] for p in pads}:
         raise ValueError("焊盘策略未命中原始引脚身份；不按最近坐标猜匹配")
     options.setdefault("pad_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,pads=pads))
     options.setdefault("trace_geometry",dict(unit="mm",coordinate_system="gerber",alignment_confirmed=True,complete=False,traces=traces))
-    options["pcba_actual"] = dict(packages={r["refdes"]: r.get("package") or r.get("footprint")
+    options["pcba_actual"] = dict(test_pads=native_test_pads,alignment_confirmed=True,source=layout['source_path'],packages={r["refdes"]: r.get("package") or r.get("footprint")
         for r in layout.get("component_records", layout.get("components", []))
         if r.get("refdes") and (r.get("package") or r.get("footprint"))})
     result=scan_layout_checks(str(Path(layout["source_path"]).parent),films,set(),copper_checks,mask_checks,outline,

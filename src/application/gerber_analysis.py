@@ -75,6 +75,7 @@ def run_gerber_analysis(request):
     if not isinstance(request.geometry_options,dict):
         raise ValueError("geometry_options必须是明确对象")
     options.update(deepcopy(request.geometry_options))
+    options.setdefault("drill_checks", bool(options.get("drill_directory") or options.get("drills")))
     design = deepcopy(request.design)
     # A BRD-free input never inherits measurements or command alignment from BRD.
     if any(key.startswith("_brd") for key in design):
@@ -87,6 +88,13 @@ def run_gerber_analysis(request):
             sources += capture_sources([drill])
         verify_sources(sources)
         base = analyze_design(design, request.board_type, request.capability_level, request.factory)
+        if options.get("drill_checks") is not True:
+            # Standalone Gerber has no Excellon requirement by default. Keep
+            # drill capability placeholders out of the report entirely.
+            base["items"] = [row for row in base.get("items", [])
+                             if not str(row.get("field", "")).startswith("capability:drill/")]
+            base["issues"] = [row for row in base.get("issues", [])
+                              if not str(row.get("field", "")).startswith("capability:drill/")]
         geometry = analyze_gerbers(folder, request.factory, request.board_type, request.capability_level,
                                    copper_um=design.get("copper_um"), stackup=design.get("stackup"),
                                    layer_count=design.get("layer_count"), geometry_options=options)

@@ -163,11 +163,11 @@ def test_smt_only_rejects_native_payload_from_other_board(tmp_path):
     from src.application.qt_settings import run_smt_only
     imported=dict(kind="brd",source="fixture.brd",sources=[],data={"_import_signature":{},"_import_sha256":"CURRENT"})
     settings=dict(output_dir=str(tmp_path))
-    with patch("src.application.pcb_inputs.brd_design_values",return_value=({},{})),\
-         patch("src.application.board_inputs.prepare_deferred_geometry",side_effect=lambda p,d:d),\
-         patch("src.application.brd_extraction.prepare_brd_data",return_value={"source_brd_sha256":"OTHER"}),\
+    payload=dict(result=dict(input_brd_sha256='CURRENT',native_extraction=dict(source_brd_sha256='OTHER')))
+    with patch("src.application.qt_workbench._analyze_source",return_value=payload),\
+         patch("src.application.pcb_joint_analysis.attach_joint_analysis",side_effect=lambda value,*a,**kw:value),\
          patch("src.application.overall_analysis.compute_smt_snapshot") as compute:
-        with pytest.raises(ValueError,match="不一致"):run_smt_only(imported,settings,{},lambda _:None)
+         with pytest.raises(ValueError,match="不一致"):run_smt_only(imported,settings,{},lambda _:None)
     compute.assert_not_called()
 
 

@@ -160,6 +160,7 @@ def analyze_brd_manufacturing(brd_path, design, factory="hongban", board_type="r
         if nc_inputs is None:
             nc_inputs = prepare_native_nc(manifest, False)
         drill_options = dict(options, **nc_inputs)
+        drill_options.setdefault("drill_checks", True)
         # This branch has NC only, never the Gerber films that established the
         # earlier alignment. Do not reuse their BRD copper/object alignment.
         for key in ("pad_geometry", "via_geometry", "manufacturing_holes"):

@@ -141,7 +141,7 @@ class LayoutIntegrationTests(unittest.TestCase):
             for suffix in ("gtl", "gbl"):
                 (folder / f"board.{suffix}").write_text(flash)
             (folder / "holes.drl").write_text(drill_text(x=5.1, extra="X5.2Y5.0\n"))
-            unknown = analyze_gerbers(folder, layer_count=2)
+            unknown = analyze_gerbers(folder, layer_count=2, geometry_options=dict(drill_checks=True))
             self.assertFalse(any(c["field"] == "gerber_annular_ring" for c in unknown["checks"]))
             self.assertTrue(any("孔环未检查" in e for e in unknown["errors"]))
             result = analyze_gerbers(folder, layer_count=2, copper_um=35,

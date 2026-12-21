@@ -35,7 +35,7 @@ def check_qt(output,context=None):
             checks["graphics_view"]=isinstance(window.board.view,QGraphicsView)
             checks["requested_titles"]=window.windowTitle()=="MPA · PCB/SMT工作台" and window.title_label.text()=="MPA PCB 制作分析"
             checks["fixed_conditions_and_directory_picker"]=bool(window.output_button and window.settings_body.layout())
-            checks["pcb_only_test_release"]=window.scope.currentText()=="仅 PCB" and not window.scope.model().item(1).isEnabled() and not window.scope.model().item(2).isEnabled()
+            checks["pcb_smt_execution_enabled"]=window.scope.currentText()=="仅 PCB" and window.scope.model().item(1).isEnabled() and window.scope.model().item(2).isEnabled()
             checks["two_route_supplement_controls"]=bool(window.supplement_button and window.view_source)
             checks["empty_viewport_message"]=window.board.view.empty_label.text()=="尚未载入版图\n请导入资料并执行分析"
             checks["brd_settings_entry"]=window.brd_settings_button.text()=="BRD 分析设置…" and window.options_toggle.text()=="分析条件"
@@ -200,6 +200,12 @@ def check_qt(output,context=None):
             window.controller.mark_analyzing()
             window.controller.finish_analysis(window.revision)
             checks["failed_analysis_phase_restored"]=window.state.phase is Phase.IMPORTED
+            window.scope.setCurrentIndex(1);window.run_analysis();wait(lambda:not window.tasks.pending)
+            checks['smt004_gui_combined_executes']=bool(window.result and window.smt_result and window.smt_result.get('assembly_coverage'))
+            checks['smt004_current_source_no_brd_fabrication']=window.smt_result.get('source_kind')=='odb' and not window.smt_result.get('input_brd')
+            window.scope.setCurrentIndex(2);window.run_analysis();wait(lambda:not window.tasks.pending)
+            checks['smt004_gui_only_executes']=window.result is None and bool(window.smt_result)
+            window.scope.setCurrentIndex(0)
         checks["no_gui_errors"]=not errors and not window.tasks.callback_errors
         result=dict(valid=all(checks.values()),checks=checks,synthetic_data=True,customer_board_tested=False,
             native_cad_executed=False,continuous_medial_axis_complete=False,full_ipc2581_schema_supported=False,

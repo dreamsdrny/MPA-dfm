@@ -41,6 +41,7 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
     budget_exhausted = False
 
     diameter_checked = diameter_missing = edge_checked = edge_missing = 0
+    diameter_groups = {}
     copper_checked = copper_missing = 0
     npth_copper_limit = _limit(options, "npth_to_copper_mm")
     npth_edge_limit = _to_mm(capability.get("drill", {}).get("npth_to_edge"))
@@ -68,17 +69,16 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
                 continue  # slot outline is not an explicitly declared tool diameter
             diameter_checked += 1
             actual = hole["diameter_mm"]
-            note = f"Excellon 工具孔径；孔索引 {hole['index']}；{process}；非成品孔公差证明"
-            if key.startswith("max"):
-                if actual > required + TOLERANCE:
-                    emit(drill, point, "Excellon 最大机械工具孔径", "gerber_drill_diameter_max",
-                         actual, required, "fail", note, comparison="max", check_key="max_mech_drill")
-                elif actual > required - TOLERANCE:
-                    emit(drill, point, "Excellon 最大机械工具孔径", "gerber_drill_diameter_max",
-                         actual, required, "warn_limit", note, comparison="max", check_key="max_mech_drill")
-            else:
-                minimum(drill, point, "Excellon 最小工具孔径", "gerber_drill_diameter_min", actual, required, note,
-                        check_key="min_mech_drill" if process == "mechanical" else "min_laser_via")
+            # The Excellon tool diameter is an exact declared value, not a
+            # discretized polygon. Group by tool/limit so one 8-mil tool is one
+            # record, not one warning per hole.
+            group_key = (key, process, round(actual, 6), round(required, 6))
+            group = diameter_groups.get(group_key)
+            if group is None:
+                group = diameter_groups[group_key] = dict(
+                    drill=drill, point=point, actual=actual, required=required,
+                    process=process, key=key, count=0, first_index=hole["index"])
+            group["count"] += 1
         if hole["plated"] is not False:
             if hole["plated"] is None:
                 edge_missing += 1
@@ -126,6 +126,23 @@ def supplemental_checks(available, hole_records, outline, capability, layers, op
             if budget_exhausted:
                 copper_missing += 1
                 break
+    for group in diameter_groups.values():
+        actual, required = group["actual"], group["required"]
+        note = (f"Excellon 工具孔径；刀具 Ø{actual:g} mm；{group['count']} 孔；"
+                f"{group['process']}；非成品孔公差证明")
+        if group["key"].startswith("max"):
+            if actual <= required:
+                continue
+            emit(group["drill"], group["point"], "Excellon 最大机械工具孔径", "gerber_drill_diameter_max",
+                 actual, required, "fail", note, comparison="max", check_key="max_mech_drill",
+                 hole_count=group["count"], measurement_basis="exact_tool_diameter")
+        else:
+            if actual >= required:
+                continue
+            emit(group["drill"], group["point"], "Excellon 最小工具孔径", "gerber_drill_diameter_min",
+                 actual, required, "fail", note,
+                 check_key="min_mech_drill" if group["process"] == "mechanical" else "min_laser_via",
+                 hole_count=group["count"], measurement_basis="exact_tool_diameter")
     for rule, checked, missing, need in (
             ("drill_tool_diameter", diameter_checked, diameter_missing, "Excellon + mechanical/laser 工艺属性 + 板厂孔径能力"),
             ("npth_to_edge", edge_checked, edge_missing, "Excellon + plated:false + 坐标对齐 + 封闭板框 + 板厂孔边距"),
