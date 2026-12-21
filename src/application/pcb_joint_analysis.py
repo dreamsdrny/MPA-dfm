@@ -122,23 +122,26 @@ def attach_joint_analysis(payload, records, settings, bom_path="", results=None,
             result.setdefault("release_blockers", []).append("联合板厂能力互补未完成："+evaluation["note"])
     result.setdefault("input_fingerprints", []).extend(fingerprints)
     result["input_fingerprints"].extend(options.get("configuration_sources", []))
+    from src.domain.joint_labels import joint_label
+    from src.domain.pcb_issues import make_issue
     for row in joint["checks"]:
-        if row["status"] not in ("fail", "review"):
+        if row["status"] != "fail":
             continue
-        from src.domain.joint_labels import joint_label, JOINT_LABELS
-        display_rule=joint_label(row["rule"])
+        display_rule = joint_label(row["rule"])
         result.setdefault("items", []).append(dict(category="联合资料/电气核对", item=display_rule, field=row["rule"],
             source="联合证据图", source_detail=" / ".join(row["source_ids"]), evidence_id=row["evidence_id"],
-            status="fail" if row["status"] == "fail" else "warn_limit", design=row["measured"], capability=row["required"],
+            status="fail", design=row["measured"], capability=row["required"],
             unit=row["unit"], message=row["note"], note=row["scope"]))
-        from src.domain.pcb_issues import make_issue
         issue = make_issue("JOINT-"+str(len(result.get("issues", []))+1), "联合资料/电气核对", display_rule,
-                           "高" if row["status"] == "fail" else "中", row["note"], count=1,
+                           "高", row["note"], count=1,
                            suggestion="按联合来源台账核对所有原始字段、版本与坐标证据；修正后对同版资料重新执行，不覆盖冲突值")
-        issue.update(status=row["status"], picture=False, source_detail=" / ".join(row["source_ids"]),
-                     field=row["rule"], report_notice=row["rule"] in JOINT_LABELS and row["status"] != "fail",
+        issue.update(status="fail", picture=False, source_detail=" / ".join(row["source_ids"]),
+                     field=row["rule"], report_notice=False,
                      evidence_id=row["evidence_id"], source_id="joint-analysis")
         result.setdefault("issues", []).append(issue)
+    append_joint_review_notices(result, joint["checks"])
+    _drop_duplicate_hole_wall_constraint(result)
+    _dedupe_info_issues(result)
     for gap in joint["gaps"]:
         result.setdefault("release_blockers", []).append("联合分析："+gap)
     result["joint_capability_assessment"] = capability_ledger(result, joint,
@@ -160,6 +163,95 @@ def attach_joint_analysis(payload, records, settings, bom_path="", results=None,
         raise ValueError("联合分析期间板厂能力发生变化")
     checkpoint()
     return payload
+
+
+def append_joint_review_notices(result, checks):
+    """Aggregate review rows into one observation per joint rule.
+
+    ``review`` means the evidence is missing or the projection/attribute is
+    not independently verified. It is not a confirmed defect, so 971 holes
+    must not become 971 report problems. These rows remain visible in the
+    analysis-basis/gap section.
+    """
+    from src.domain.joint_labels import joint_label, JOINT_LABELS
+    from src.domain.pcb_issues import make_issue
+    groups = {}
+    for row in checks:
+        if row.get("status") != "review":
+            continue
+        group = groups.setdefault(row.get("rule", ""), dict(count=0, scopes=[], notes=[], source_ids=set(), evidence_ids=[]))
+        group["count"] += 1
+        scope = str(row.get("scope") or "").strip()
+        if scope and scope not in group["scopes"]:
+            group["scopes"].append(scope)
+        note = str(row.get("note") or "").strip()
+        if note and note not in group["notes"]:
+            group["notes"].append(note)
+        group["source_ids"].update(row.get("source_ids") or [])
+        if row.get("evidence_id"):
+            group["evidence_ids"].append(row["evidence_id"])
+    for rule, group in groups.items():
+        label, explanation = JOINT_LABELS.get(rule, (joint_label(rule), ""))
+        count = group["count"]
+        if rule == "joint_hole_process":
+            examples = f"{count} 个孔"
+        elif rule == "joint_pad_copper":
+            pins = []
+            for note in group["notes"]:
+                token = note.split(":L", 1)[0].strip()
+                if token and token not in pins:
+                    pins.append(token)
+            examples = "、".join(pins[:8]) or "、".join(group["scopes"][:8])
+            if len(pins) > 8:
+                examples += "…"
+        else:
+            examples = "、".join(group["scopes"][:8])
+            if len(group["scopes"]) > 8:
+                examples += "…"
+        description = f"{count} 条记录"
+        if examples:
+            description += f"（{examples}）"
+        description += "；属于资料缺口/观察项/未验证候选，不是确认缺陷，不按记录数量判为问题。"
+        source_detail = " / ".join(sorted(group["source_ids"]))
+        result.setdefault("items", []).append(dict(category="联合资料/电气核对", item=label, field=rule,
+            source="联合证据图", source_detail=source_detail, status="info", design=None, capability=None,
+            unit="", message=((explanation + " ") if explanation else "") + description,
+            note="；".join(group["notes"])))
+        issue = make_issue("JOINT-"+str(len(result.get("issues", []))+1), "联合资料/电气核对", label,
+                           "低", description, count=count,
+                           suggestion="补齐/确认联合来源的原始字段后再判定；当前只作观察或资料缺口，不按数量判缺陷")
+        issue.update(status="info", picture=False, source_detail=source_detail,
+                     field=rule, report_notice=True, source_id="joint-analysis",
+                     evidence_id=",".join(group["evidence_ids"][:3]), scope=examples)
+        result.setdefault("issues", []).append(issue)
+    _dedupe_info_issues(result)
+    return result
+
+
+def _dedupe_info_issues(result):
+    """One observation per field/limit; duplicate ledger rows are not new gaps."""
+    seen = set()
+    kept = []
+    for issue in result.get("issues", []):
+        if issue.get("status") not in ("info", "pass"):
+            kept.append(issue)
+            continue
+        key = (issue.get("field"), issue.get("rule"), issue.get("status"), issue.get("severity"),
+               str(issue.get("measured")), str(issue.get("required")), str(issue.get("description")))
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(issue)
+    result["issues"] = kept
+
+
+def _drop_duplicate_hole_wall_constraint(result):
+    """Keep the design-rule constraint issue; the capability ledger row is a notice."""
+    if not any(issue.get("field") == "pth_to_pth_spacing" for issue in result.get("issues", [])):
+        return
+    result["issues"] = [issue for issue in result.get("issues", [])
+                        if issue.get("field") == "pth_to_pth_spacing"
+                        or str(issue.get("capability_path", "")) != "trace/hole_to_hole_spacing/pth_to_pth"]
 
 
 def capability_ledger(result, joint, capability):

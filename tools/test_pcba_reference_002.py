@@ -46,8 +46,9 @@ def test_missing_evidence_exposes_all_nine_not_pass():
     findings, coverage, errors = run({})
     assert not findings and not errors
     from src.domain.pcba_assembly import CHECKS as ASSEMBLY_CHECKS
+    from src.domain.pcba_739 import CHECKS as EXTRA_CHECKS
     assert {r["rule"] for r in coverage if r["status"] == "missing"} == (
-        {"pcba_"+k for k in CHECKS} | {"assembly_"+k for k in ASSEMBLY_CHECKS})
+        {"pcba_"+k for k in CHECKS} | {"assembly_"+k for k in ASSEMBLY_CHECKS} | {'assembly_'+k for k in EXTRA_CHECKS})
     assert all(r["status"] != "pass" for r in coverage)
 
 

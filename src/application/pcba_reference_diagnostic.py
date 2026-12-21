@@ -47,5 +47,29 @@ def check_pcba_reference():
     pipeline_fields={r["field"] for r in pipeline["problem_locations"]}
     checks["assembly_003_pcb_pipeline"]={"assembly_"+k for k in ASSEMBLY_CHECKS}|{"pcba_heel_max","pcba_component_spacing"} <= pipeline_fields
     checks["assembly_003_pcb_not_released"]=pipeline["releasable"] is False
+    from src.application.reference739_fixture import analyze739
+    from src.domain.pcba_739 import CHECKS as EXTRA_CHECKS
+    extra=analyze739();fields={r['field'] for r in extra['problem_locations']}
+    checks.update({'release004_'+key:'assembly_'+key in fields for key in EXTRA_CHECKS if key!='test_access'})
+    checks['release004_test_audit']=any(r.get('measurements') for r in extra['geometry_coverage'] if r['rule']=='assembly_test_pad_size')
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from src.application.qt_workbench import smt_profiles
+    from src.application.smt_current_source import analyze_current_smt
+    from src.infrastructure.snapshots import capture_sources
+    from src.adapters.review_report import build_review_workbook
+    from src.domain.combined_verdict import combined_verdict
+    with TemporaryDirectory(prefix='eq004-acceptance-') as temp:
+        source=Path(temp)/'SYNTHETIC_SOURCE.odb';source.write_bytes(b'SYNTHETIC ONLY - NOT CUSTOMER DATA')
+        doc,baseline=smt_profiles();key=next(iter(doc['profiles']))
+        snapshot=dict(doc=doc,key=key,fields=tuple((r['scope'],r['field']) for r in doc['profiles'][key]['rules']),overrides={},baseline=baseline)
+        imported=dict(kind='odb',source=str(source),sources=capture_sources([source]))
+        smt=analyze_current_smt(dict(result=extra),imported,dict(options={}),snapshot)['smt']
+        checks['release004_smt_actual_source']=bool(smt['assembly_findings']) and smt['input_brd']=='' and smt['customer_certification'] is False
+        checks['release004_smt_combined_not_released']=combined_verdict(extra,smt)!='本次所选 PCB / SMT 能力项匹配'
+        book=build_review_workbook('dfm',extra,smt,dict(report_layout='pin',solution_guides=True))
+        checks['release004_report_hyperlink_evidence']=bool(book['问题证据']._images) and bool(book['工艺解决方案'].max_row>1)
+        checks['release004_all_testpoints_audited']='测试点尺寸审核' in book
+        book.save(Path(temp)/'SYNTHETIC_004.xlsx');book.close()
     return dict(valid=all(checks.values()),build_id=BUILD_ID,checks=checks,
                 scope="SYNTHETIC ONLY: frozen PCBA reference checks/report grouping; not a customer-board or manufacturing certification")

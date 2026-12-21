@@ -107,14 +107,16 @@ def scan_pcba_reference(available, hole_records, options, layers, emit, pairs, c
         raise ValueError("pcba_requirements 必须为对象")
     allowed = {"unit", "coordinate_system", "alignment_confirmed", "source", "revision",
                "components", "pads", "bodies", "shields", "complete", "geometry_sha256",
-               "laser_regions", "thermal_pads", "test_pads", "traces", "panel", "silk_smd"}
+                "laser_regions", "thermal_pads", "test_pads", "traces", "panel", "silk_smd",
+                "white_oil_regions", "silkscreen_inventory", "paste_via_policy"}
     if set(raw) - allowed:
         raise ValueError("pcba_requirements 存在未知字段：" + ",".join(sorted(set(raw)-allowed)))
     for key in ("components", "pads", "bodies", "shields"):
         if not isinstance(raw.get(key, []), list) or any(not isinstance(r, dict) for r in raw.get(key, [])):
             raise ValueError("pcba_requirements." + key + " 必须为对象数组")
     supplied = any(raw.get(key) for key in ("components", "pads", "bodies", "shields",
-        "laser_regions", "thermal_pads", "test_pads", "traces", "panel", "silk_smd"))
+        "laser_regions", "thermal_pads", "test_pads", "traces", "panel", "silk_smd",
+        "white_oil_regions", "silkscreen_inventory", "paste_via_policy"))
     current_digest = geometry_digest(available)
     aligned = (raw.get("unit") == "mm" and raw.get("coordinate_system") == "gerber"
                and raw.get("alignment_confirmed") is True and bool(str(raw.get("source") or "").strip())
@@ -226,6 +228,24 @@ def scan_pcba_reference(available, hole_records, options, layers, emit, pairs, c
                         "实体焊端到铜盘内侧的轴向后跟延伸量；不是前趾余量",
                         "fail" if heel > required+TOLERANCE else "warn_limit", comparison="max",
                         evidence_geometry=[dict(role="smd_pad",geometry_wkb=shape.wkb_hex),dict(role="physical_lead",geometry_wkb=lead.wkb_hex)])
+        if row.get('via_in_pad_policy') is not None:
+            policy=row['via_in_pad_policy']
+            if policy not in ('review','forbidden','filled_capped_only'):raise ValueError('逐Pin盘内孔策略无效')
+            for index in hole_tree.query(shape,predicate='intersects'):
+                spend();drill,hole=hole_records[int(index)]
+                layer=1 if row['side']=='TOP' else count
+                a,b=hole.get('start_layer'),hole.get('end_layer')
+                if a is not None and b is not None and not a<=layer<=b:continue
+                if shape.intersection(hole['geometry']).area<=.002**2:continue
+                treatment=hole.get('resin_filled') is True and hole.get('capped') is True and bool(hole.get('process_source'))
+                if policy=='filled_capped_only' and treatment:continue
+                known=all(type(hole.get(k)) is bool for k in ('resin_filled','capped')) and bool(hole.get('process_source'))
+                status='fail' if a is not None and b is not None and hole.get('alignment_confirmed') is True and (policy=='forbidden' or policy=='filled_capped_only' and known) else 'warn_limit'
+                emit(film,hole['geometry'].representative_point(),'SMD焊盘内孔工艺核对','assembly_via_in_pad',hole.get('diameter_mm') or 0,0,status,
+                    '明确位号/Pin盘内孔与当前批准策略核对；填孔盖铜/开孔排气按器件分别确认，不通用禁止Via',
+                    refdes=row['refdes'],pin=str(row['pin']),other_object_id=hole.get('id',hole.get('index')),
+                    pad_geometry_wkb=shape.wkb_hex,hole_geometry_wkb=hole['geometry'].wkb_hex,
+                    requirement_source=row.get('source') or raw.get('source'),measurement_basis='explicit_pin_via_policy')
         if row.get("role") == "shield":
             for index in hole_tree.query(shape, predicate="intersects"):
                 spend()
@@ -319,6 +339,8 @@ def scan_pcba_reference(available, hole_records, options, layers, emit, pairs, c
     from src.domain.pcba_assembly import scan_assembly_reference
     board = options.get("_pcba_board_outline")
     scan_assembly_reference(raw, available, hole_records, board, layers, pads, pad_map,
-                            ready, spend, local_copper, emit, coverage)
+                             ready, spend, local_copper, emit, coverage)
+    from src.domain.pcba_739 import scan_739
+    scan_739(raw,available,hole_records,pads,pad_map,ready,spend,local_copper,layers,emit,coverage,actual=options.get('pcba_actual',{}))
     coverage.append(dict(rule="pcba_geometry_binding", status="partial", geometry_sha256=current_digest,
         note="PCBA参考对象的当前制造几何内容指纹；输入此指纹不代替工程师配准/版本确认", required_data="模板geometry_sha256必须与当前来源一致"))
