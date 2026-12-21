@@ -132,7 +132,12 @@ def main():
         key_file.write_bytes(protect_key(raw))
     staging = admin / ("config-build-" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
     config = prepare_config(staging, key, args.embedded)
+    notices=ROOT/'THIRD_PARTY_NOTICES.txt'
+    if not notices.is_file():
+        from src.application.release_notices import notices_text
+        notices=staging/'THIRD_PARTY_NOTICES.txt';notices.write_text(notices_text(),encoding='utf-8')
     env = build_environment(config, args.name, args.qt_only)
+    env['EVAN_NOTICES_FILE']=str(notices)
     # Custom display names still get a freshly hash-bound license, never a
     # renamed old EXE paired with an unrelated authorization.
     inputs = build_inputs()

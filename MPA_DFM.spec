@@ -17,9 +17,9 @@ a = Analysis(
            ('templates/assembly_rules.json', 'templates'),
            ('templates/hole_process_rules.json', 'templates'),
            ('templates/smt_bom_attributes.csv', 'templates'),
-            ('evan.ico', '.'), ('evan.png', '.'), ('evan_taskbar.png', '.'),
+             *[(str(p),'.') for p in (Path('evan.ico'),Path('evan.png'),Path('evan_taskbar.png')) if p.is_file()],
             ('eq.ico', '.'), ('eq.png', '.'),
-           ('THIRD_PARTY_NOTICES.txt','.'),('LICENSE','.')]+collect_data_files('gerbonara'),
+            (os.environ.get('EVAN_NOTICES_FILE','THIRD_PARTY_NOTICES.txt'),'.'),('LICENSE','.')]+collect_data_files('gerbonara'),
     hiddenimports=([m for m in collect_submodules('src.ui') if m.rsplit('.',1)[-1].startswith('qt_')] if qt_only else collect_submodules('src.ui')) + collect_submodules('src.brd_analysis') + collect_submodules('src.services')
                   + collect_submodules('src.application') + collect_submodules('src.domain')
                   + collect_submodules('src.adapters') + collect_submodules('src.infrastructure')
