@@ -28,6 +28,9 @@ Desktop.ini
 *.dmp
 ~$*
 
+# Allegro run journals (machine/user specific, regenerated on open)
+*.jrl
+
 # Test / linter caches
 .pytest_cache/
 .ruff_cache/
